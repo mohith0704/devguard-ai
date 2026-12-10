@@ -1,11 +1,11 @@
 package dev.devguard.scan;
 
 import com.fasterxml.jackson.core.JsonFactory;
+import dev.devguard.scan.BoundedBody.Body;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
-import java.io.ByteArrayOutputStream;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
@@ -13,7 +13,6 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -21,14 +20,12 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.function.IntConsumer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
@@ -264,11 +261,11 @@ class GithubClient {
         if (!token.isBlank()) {
             builder.header("Authorization", "Bearer " + token);
         }
-        var subscriber = new LimitedBody(limit, keepPrefix, countBytes);
+        var subscriber = new BoundedBody(limit, keepPrefix, countBytes);
         var future = http.sendAsync(builder.build(), info -> {
             if (info.statusCode() != 200) {
                 // Status and rate-limit headers are sufficient. Discard error bodies immediately.
-                return new LimitedBody(0, true, null);
+                return new BoundedBody(0, true, null);
             }
             return subscriber;
         });
@@ -304,7 +301,7 @@ class GithubClient {
             throw new Failure("GITHUB_UNAVAILABLE");
         } catch (ExecutionException | TimeoutException | java.time.DateTimeException
                  | IllegalArgumentException exception) {
-            if (exception instanceof ExecutionException && exception.getCause() instanceof ResponseTooLarge) {
+            if (exception instanceof ExecutionException && exception.getCause() instanceof BoundedBody.ResponseTooLarge) {
                 throw new Failure(countBytes == null ? "LIMIT_REACHED" : "BLOB_SIZE_MISMATCH");
             }
             throw new Failure(budget.workExpired() ? "DEADLINE_EXCEEDED" : "GITHUB_UNAVAILABLE");
@@ -325,87 +322,8 @@ class GithubClient {
         }
     }
 
-    private static final class ResponseTooLarge extends IOException {}
-
     enum EntryKind { FILE, DIRECTORY, SYMLINK, GITLINK }
 
     record TreeEntry(String path, String sha, long size, EntryKind kind) {}
     record Inventory(List<TreeEntry> entries, int inspected, int bytes, List<String> reasons) {}
-    private record Body(byte[] bytes, boolean truncated) {}
-
-    private static final class LimitedBody implements HttpResponse.BodySubscriber<Body> {
-        private final CompletableFuture<Body> result = new CompletableFuture<>();
-        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        private final int limit;
-        private final boolean keepPrefix;
-        private final IntConsumer countBytes;
-        private Flow.Subscription subscription;
-        private boolean stopped;
-
-        LimitedBody(int limit, boolean keepPrefix, IntConsumer countBytes) {
-            this.limit = limit;
-            this.keepPrefix = keepPrefix;
-            this.countBytes = countBytes;
-        }
-
-        @Override
-        public CompletableFuture<Body> getBody() {
-            return result;
-        }
-
-        @Override
-        public synchronized void onSubscribe(Flow.Subscription subscription) {
-            this.subscription = subscription;
-            if (stopped) {
-                subscription.cancel();
-            } else {
-                subscription.request(1);
-            }
-        }
-
-        @Override
-        public synchronized void onNext(List<ByteBuffer> buffers) {
-            if (stopped) {
-                return;
-            }
-            for (ByteBuffer buffer : buffers) {
-                int received = Math.min(buffer.remaining(), limit - bytes.size());
-                byte[] chunk = new byte[received];
-                buffer.get(chunk);
-                bytes.writeBytes(chunk);
-                if (countBytes != null) {
-                    countBytes.accept(received);
-                }
-                if (buffer.hasRemaining()) {
-                    stop();
-                    if (keepPrefix) {
-                        result.complete(new Body(bytes.toByteArray(), true));
-                    } else {
-                        result.completeExceptionally(new ResponseTooLarge());
-                    }
-                    return;
-                }
-            }
-            subscription.request(1);
-        }
-
-        @Override
-        public void onError(Throwable error) {
-            result.completeExceptionally(error);
-        }
-
-        @Override
-        public synchronized void onComplete() {
-            if (!stopped) {
-                result.complete(new Body(bytes.toByteArray(), false));
-            }
-        }
-
-        synchronized void stop() {
-            stopped = true;
-            if (subscription != null && !result.isDone()) {
-                subscription.cancel();
-            }
-        }
-    }
 }

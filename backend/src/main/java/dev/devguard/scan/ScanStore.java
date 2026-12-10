@@ -38,8 +38,8 @@ class ScanStore {
     void insert(ScanStatus scan) {
         jdbc.update("""
                 INSERT INTO scans (id, repository_key, state, accepted_at, deadline_at, ruleset_version, policy_version)
-                VALUES (?, ?, 'accepted', ?, ?, '1', '1')
-                """, scan.id(), scan.repository(), at(scan.acceptedAt()), at(scan.deadlineAt()));
+                VALUES (?, ?, 'accepted', ?, ?, '2', ?)
+                """, scan.id(), scan.repository(), at(scan.acceptedAt()), at(scan.deadlineAt()), HealthScoring.VERSION);
     }
 
     boolean claim(UUID id, Instant now) {
@@ -64,12 +64,14 @@ class ScanStore {
 
     @Transactional(timeout = 4)
     public void finishReport(UUID id, Instant now, GithubClient.Pin pin, ScanResults.Report report) {
+        HealthScoring.Breakdown score = HealthScoring.calculate(report);
         int changed = jdbc.update("""
                 UPDATE scans SET state = ?, finished_at = ?, reason_code = ?, public_verified = true,
-                    commit_sha = ?, tree_sha = ?, scope = ?::jsonb
+                    commit_sha = ?, tree_sha = ?, scope = ?::jsonb, score = ?, score_breakdown = ?::jsonb
                 WHERE id = ? AND state = 'running' AND deadline_at > GREATEST(?, clock_timestamp())
                 """, report.state().databaseValue(), at(now), report.reason(), pin.commitSha(),
-                pin.treeSha(), encode(report.scope()), id, at(now));
+                pin.treeSha(), encode(report.scope()), score == null ? null : score.value(),
+                score == null ? null : encode(score), id, at(now));
         if (changed == 0) {
             return;
         }
@@ -112,13 +114,16 @@ class ScanStore {
                 RepositoryChecks.messageFor(row.getString("message_code")),
                 decode(row.getString("evidence"), new TypeReference<ScanResults.Evidence>() {})), id);
         return jdbc.queryForObject("""
-                SELECT ruleset_version, policy_version, scope FROM scans WHERE id = ?
+                SELECT ruleset_version, policy_version, scope, score_breakdown FROM scans WHERE id = ?
                 """, (row, index) -> {
             String storedScope = row.getString("scope");
             var scope = storedScope == null ? RepositoryChecks.emptyScope(scan.reasonCode())
                     : decode(storedScope, new TypeReference<ScanResults.Scope>() {});
+            String storedScore = row.getString("score_breakdown");
+            var score = storedScore == null ? null
+                    : decode(storedScore, new TypeReference<HealthScoring.Breakdown>() {});
             return new ScanResults(1, scan, row.getString("ruleset_version"), row.getString("policy_version"),
-                    scope, checks, findings, null);
+                    scope, checks, findings, score);
         }, id);
     }
 

@@ -24,10 +24,10 @@ class ScanServiceTest {
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private final ArrayDeque<Runnable> work = new ArrayDeque<>();
     private final ScanService service = new ScanService(store, github, new Admission(clock), work::addLast, clock,
-            new RepositoryChecks(github));
+            new RepositoryChecks(github, mock(OsvClient.class)));
 
     @Test
-    void acceptancePrecedesClaimAndVerifiedPinIsPartial() {
+    void acceptancePrecedesClaimAndVerifiedEmptyTreeCompletes() {
         when(store.claim(any(), eq(NOW))).thenReturn(true);
         when(github.verifyPublic(eq("owner/repo"), any())).thenReturn("main");
         var pin = new GithubClient.Pin("a".repeat(40), "b".repeat(40));
@@ -49,8 +49,8 @@ class ScanServiceTest {
         order.verify(github).tree(eq("owner/repo"), eq(pin.treeSha()), any());
         var report = org.mockito.ArgumentCaptor.forClass(ScanResults.Report.class);
         order.verify(store).finishReport(eq(accepted.id()), eq(NOW), eq(pin), report.capture());
-        assertThat(report.getValue().state()).isEqualTo(ScanStatus.State.PARTIAL);
-        assertThat(report.getValue().reason()).isEqualTo("CHECKS_INCOMPLETE");
+        assertThat(report.getValue().state()).isEqualTo(ScanStatus.State.COMPLETED);
+        assertThat(report.getValue().reason()).isNull();
     }
 
     @Test
