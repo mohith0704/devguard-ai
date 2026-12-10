@@ -22,3 +22,18 @@ The preinstalled compiler rejected release 17. Validation used Temurin 17 from i
 ## Remaining scope
 
 Tree and blob ingestion, repository checks, scoring, OSV, results/history/export endpoints, and frontend work remain outside Part 1. The rate limiter uses a shared client bucket until trusted proxy identity is configured. Deployment provider behavior and hosted quotas remain unverified.
+
+# Stage 3 Build, Part 2
+
+December 10, 2026 · Codex, based on GPT-6 per the session identity
+
+Verified merged main at `818495b122a199bc473210de461efc09aa7fc000` and inspected the repo guidance, architecture, API contract, backend and test suite. Used Git, shell tooling, Maven Wrapper, a disposable PostgreSQL container, controlled HTTP fixtures and a local application process.
+
+- Added recursive tree requests by the commit's root tree SHA and raw blob requests by validated blob SHA. Verified each raw blob's Git object hash and size. The scan honors the documented tree, blob, byte, time and finding caps and stops calling GitHub during provider cooldown.
+- Added deterministic secret-signature, workflow-pinning, root README and test-path checks. Source bytes and raw matches stay in memory during inspection. Evidence uses a safe path where possible, line numbers or a workflow occurrence index. An incomplete inventory cannot support absence findings.
+- Added Flyway V2 for check paths and a transaction that publishes sanitized findings and check outcomes with terminal state. The results endpoint returns terminal data and responds with `SCAN_IN_PROGRESS` for active scans.
+- Kept dependency analysis deferred. Scans with usable results remain partial and scores are null. Secret checks match only the documented signature families. Workflow aliases and invalid structures can make coverage incomplete. Binary files, LFS pointers, symlinks and gitlinks are outside file-content scope. Test paths indicate presence only.
+
+Maven Wrapper `clean verify` succeeded on Temurin 17.0.21.1 with PostgreSQL 17.12 and both Flyway migrations. **40 tests passed, zero failures, errors or skips.** Tests cover SHA-pinned requests, unsafe YAML, cap enforcement, truncated inventory, synthetic credential non-disclosure, API status and results, rollback on failed publication, and expiry recovery. An initial tree-cap test used an unordered fixture whose SHA could occur after the cut-off. The fixture now uses GitHub's observed response order for prefix retention. The scanner still fails closed if a capped prefix lacks the expected SHA.
+
+A packaged-service smoke test scanned the public DevGuard AI repository through the cloud proxy without a GitHub token. It pinned `818495b122a199bc473210de461efc09aa7fc000` and reported a complete tree with 53 entries, 37 GitHub requests, and 34 blob reads totaling 112,629 bytes. GET results reported one README, five recognized test paths, and 34 files inspected for secret signatures. The scan was partial because the dependency check was skipped.

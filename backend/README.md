@@ -12,6 +12,6 @@ docker run --rm --name devguard-postgres -p 127.0.0.1:5432:5432 \
 
 From `backend/`, run `./mvnw spring-boot:run`. Flyway applies the schema on startup. The API defaults to port 8090. Override `PORT`, `DEVGUARD_DB_URL`, `DEVGUARD_DB_USER` or `DEVGUARD_FRONTEND_ORIGIN` as needed. `DEVGUARD_GITHUB_TOKEN` is optional and must be restricted to public reads. The GitHub client uses the JVM's HTTPS proxy settings when supplied.
 
-Submit `{"repository":"owner/repo"}` to `POST /api/v1/scans` with JSON content type. Poll the relative `Location` header with GET. A successful public commit lookup returns `partial` with `CHECKS_NOT_IMPLEMENTED` and a null score.
+Submit `{"repository":"owner/repo"}` to `POST /api/v1/scans` with JSON content type. Poll the relative `Location` header with GET and append `/results` for terminal findings, per-check outcomes and inspected scope. Scans with usable evidence are `partial` while the dependency check is deferred. Scores remain null. The static checks cover GitHub token formats, AWS access-key IDs, PEM private-key markers, unpinned third-party GitHub Actions, and README and test path conventions. Evidence includes a path when it passes conservative redaction checks.
 
 Run `./mvnw verify` for unit and mocked HTTP tests. Set `DEVGUARD_POSTGRES_TEST=true` and point the same DB settings at a disposable PostgreSQL database to include the migration and lifecycle integration test. Apply the shared rate bucket in development and until trusted proxy identity is configured.

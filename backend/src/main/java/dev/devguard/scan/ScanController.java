@@ -59,16 +59,24 @@ class ScanController {
 
     @GetMapping("/{id}")
     ResponseEntity<ScanStatus> status(@PathVariable String id) {
-        UUID uuid;
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(scans.status(scanId(id)));
+    }
+
+    @GetMapping("/{id}/results")
+    ResponseEntity<ScanResults> results(@PathVariable String id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(scans.results(scanId(id)));
+    }
+
+    private UUID scanId(String id) {
         try {
-            uuid = UUID.fromString(id);
+            UUID uuid = UUID.fromString(id);
             if (!uuid.toString().equalsIgnoreCase(id)) {
                 throw new IllegalArgumentException();
             }
+            return uuid;
         } catch (IllegalArgumentException malformed) {
             throw new ApiError(404, "SCAN_NOT_FOUND", "Scan does not exist or has expired.");
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(scans.status(uuid));
     }
 
     @ExceptionHandler(ApiError.class)
