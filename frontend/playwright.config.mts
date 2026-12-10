@@ -15,11 +15,14 @@ export default defineConfig({
   },
   webServer: [
     {
+      name: "GitHub and OSV fixtures",
       command: "node e2e/provider-server.mjs",
       url: "http://127.0.0.1:18091/health",
       reuseExistingServer: false,
     },
     {
+      name: "Spring Boot backend",
+      stdout: "pipe",
       command: 'cd ../backend && ./mvnw --batch-mode --no-transfer-progress test-compile '
         + 'org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -Dmdep.outputFile=target/e2e-classpath '
         + '&& exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "target/test-classes:target/classes:$(cat target/e2e-classpath)" dev.devguard.scan.E2eBackend',
@@ -28,6 +31,7 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
+      name: "Static frontend",
       command: "python3 -m http.server 3000 --bind 127.0.0.1 --directory out",
       url: "http://localhost:3000",
       reuseExistingServer: false,
