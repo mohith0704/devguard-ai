@@ -18,6 +18,7 @@ Checked items identify evidence already observed. Open items are release gates f
 - [ ] Verify host-side request limits and public-read GitHub credential scope if using a token. Confirm production secrets are excluded from client configuration and logs.
 
 ## Hosting and live providers
+- [x] Prepare the Java 17 runtime image, Render Blueprint and Vercel static configuration. [Stage 7 evidence](../codex-evidence/07-ship.md)
 
 - [ ] Choose and verify backend, static frontend and persistent PostgreSQL hosting. Confirm the Java 17 runtime, configured port, database TLS and backups.
 - [ ] Apply Flyway migrations and verify readiness, restart recovery, and report persistence on the target host.
