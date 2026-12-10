@@ -17,3 +17,28 @@ Submit `{"repository":"owner/repo"}` to `POST /api/v1/scans` with JSON content t
 Dependency checks parse npm package-lock v2/v3 installed versions and literal versions on direct Maven POM dependencies. They send validated coordinates to OSV querybatch using the same scan deadline. Inherited or managed Maven versions, npm links and aliases, other recognized ecosystems, and unavailable or incomplete advisory lookups leave coverage incomplete. Set HTTPS proxy trust and egress for `api.osv.dev` where required.
 
 Run `./mvnw verify` for unit and mocked HTTP tests. Set `DEVGUARD_POSTGRES_TEST=true` and point the same DB settings at a disposable PostgreSQL database to include the migration and lifecycle integration test. Apply the shared rate bucket in development and until trusted proxy identity is configured.
+
+## Local API smoke test
+
+With PostgreSQL and the backend running, check readiness and submit a scan for a public repository:
+
+```sh
+base=http://localhost:8090/api/v1
+curl -fsS "$base/ready"
+curl -i -H 'Content-Type: application/json' \
+  --data '{"repository":"mohith0704/devguard-ai"}' "$base/scans"
+```
+
+Readiness returns HTTP 200 with `{"status":"ready"}` or HTTP 503 with `{"status":"unavailable"}`. Scan submission returns HTTP 202 and a `Location` header containing the scan UUID. Set `scan_id` to that UUID and poll status about every two seconds until the scan is terminal:
+
+```sh
+scan_id='<UUID from Location>'
+curl -fsS "$base/scans/$scan_id"
+curl -fsS "$base/scans/$scan_id/results" -o results.json
+curl -fsS "$base/scans/$scan_id/export" -o "devguard-$scan_id.json"
+cmp results.json "devguard-$scan_id.json"
+curl -fsS --get --data-urlencode 'repository=mohith0704/devguard-ai' \
+  --data-urlencode 'limit=10' "$base/scans"
+```
+
+An active scan returns HTTP 409 for results and export. History defaults to 10 entries, accepts limits from 1 to 20, and includes only terminal scans whose repository passed public verification. Recent history uses a seven-day window. The scan can finish partially when an upstream provider is unavailable.

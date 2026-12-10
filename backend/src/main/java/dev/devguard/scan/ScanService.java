@@ -3,6 +3,7 @@ package dev.devguard.scan;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -65,6 +66,11 @@ class ScanService {
                 () -> new ApiError(404, "SCAN_NOT_FOUND", "Scan does not exist or has expired."));
     }
 
+    List<ScanStatus> history(String repository, int limit) {
+        admission.read();
+        return store.history(repository, clock.instant().minus(RETENTION), limit);
+    }
+
     ScanResults results(UUID id) {
         admission.read();
         Instant now = clock.instant();
@@ -120,18 +126,16 @@ class ScanService {
         }
         ScanResults.Report report = checks.inspect(scan.repository(), pin, budget);
         store.finishReport(scan.id(), clock.instant(), pin, report);
-        pruneVerified(scan);
+        pruneRepository(scan);
     }
 
     private void publish(ScanStatus scan, ScanStatus.State state, String reason,
                          boolean publicVerified, GithubClient.Pin pin) {
         store.finish(scan.id(), clock.instant(), state, reason, publicVerified, pin);
-        if (publicVerified) {
-            pruneVerified(scan);
-        }
+        pruneRepository(scan);
     }
 
-    private void pruneVerified(ScanStatus scan) {
+    private void pruneRepository(ScanStatus scan) {
         try {
             store.pruneRepository(scan.repository());
         } catch (DataAccessException failure) {

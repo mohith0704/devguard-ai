@@ -7,18 +7,24 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -26,8 +32,11 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.MediaType;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -102,6 +111,16 @@ class PostgresLifecycleTest {
                 .andExpect(jsonPath("$.scoreBreakdown.evaluatedWeight").value(70))
                 .andReturn().getResponse().getContentAsString();
         assertThat(response).doesNotContain(sentinel);
+        String exported = api.perform(get(publicPath + "/export").header("Origin", "http://localhost:3000"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(content().json(response, JsonCompareMode.STRICT))
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"devguard-" + partialId + ".json\""))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("Access-Control-Expose-Headers",
+                        org.hamcrest.Matchers.containsString("Content-Disposition")))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(exported).doesNotContain(sentinel, "synthetic=");
         assertThat(jdbc.queryForList("SELECT evidence::text FROM findings WHERE scan_id = ?", String.class, partialId))
                 .hasSize(4).allSatisfy(evidence -> assertThat(evidence).doesNotContain(sentinel));
         assertThat(jdbc.queryForList("SELECT outcome FROM scan_checks WHERE scan_id = ?", String.class, partialId))
@@ -151,6 +170,127 @@ class PostgresLifecycleTest {
         assertThat(jdbc.queryForList("SELECT row_to_json(scan_checks)::text FROM scan_checks WHERE scan_id = ?",
                 String.class, partialId)).allSatisfy(check -> assertThat(check).doesNotContain(sentinel));
         assertThat(output.getAll()).doesNotContain(sentinel);
+    }
+
+    @Test
+    @Transactional
+    void historyOrdersAndLimitsPublicTerminalScansEvenBeforeCleanup() throws Exception {
+        String repo = "example/history";
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        long seed = UUID.randomUUID().getMostSignificantBits();
+        var expected = IntStream.rangeClosed(1, 24).mapToObj(number -> new UUID(seed, number)).toList();
+        for (int index = 0; index < expected.size(); index++) {
+            // Each pair shares a finish time, so UUID is the only tie-breaker within the pair.
+            insertTerminal(expected.get(index), repo, true, now.minusSeconds(24 - index / 2));
+        }
+        insertTerminal(UUID.randomUUID(), repo, false, now.minusSeconds(1));
+        insertTerminal(UUID.randomUUID(), "example/another", true, now.minusSeconds(1));
+        insertTerminal(UUID.randomUUID(), repo, true, now.minus(7, ChronoUnit.DAYS));
+        store.insert(ScanStatus.accept(repo, now));
+
+        api.perform(get("/api/v1/scans").param("repository", "Example/History"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.items.length()").value(10))
+                .andExpect(jsonPath("$.items[0].id").value(expected.get(23).toString()))
+                .andExpect(jsonPath("$.items[1].id").value(expected.get(22).toString()))
+                .andExpect(jsonPath("$.items[9].id").value(expected.get(14).toString()));
+        api.perform(get("/api/v1/scans").param("repository", repo).param("limit", "20"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(20))
+                .andExpect(jsonPath("$.items[19].id").value(expected.get(4).toString()));
+        api.perform(get("/api/v1/scans").param("repository", repo).param("limit", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1));
+        api.perform(get("/api/v1/scans").param("repository", "example/empty"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+    }
+
+    @Test
+    @Transactional
+    void retentionDeletesOldAndExcessTerminalRowsWithoutRemovingActiveScans() throws Exception {
+        String repo = "example/retention";
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        long seed = UUID.randomUUID().getMostSignificantBits();
+        for (int count = 1; count <= 23; count++) {
+            insertTerminal(new UUID(seed, count), repo, count % 2 == 0, now.minusSeconds(10));
+        }
+        UUID expired = UUID.randomUUID();
+        insertTerminal(expired, "example/aged", true, now.minus(7, ChronoUnit.DAYS));
+        var active = ScanStatus.accept(repo, now);
+        store.insert(active);
+
+        api.perform(get("/api/v1/scans").param("repository", "example/aged"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        for (String suffix : List.of("", "/results", "/export")) {
+            api.perform(get("/api/v1/scans/" + expired + suffix)).andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error.code").value("SCAN_NOT_FOUND"));
+        }
+        store.pruneRepository(repo);
+        assertRetained20(repo);
+        assertThat(store.find(new UUID(seed, 3), Instant.EPOCH)).isEmpty();
+        assertThat(store.find(new UUID(seed, 4), Instant.EPOCH)).isPresent();
+
+        // The scheduled sweep also repairs an overflow left by a missed per-scan prune.
+        insertTerminal(new UUID(seed, 24), repo, false, now.minusSeconds(10));
+        store.prune(now.minus(7, ChronoUnit.DAYS));
+        assertRetained20(repo);
+        assertThat(store.find(new UUID(seed, 4), Instant.EPOCH)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM scans WHERE id = ?", Integer.class, expired)).isZero();
+        assertThat(store.find(active.id(), Instant.EPOCH).orElseThrow().state()).isEqualTo(ScanStatus.State.ACCEPTED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "0", "-1", "21", "100", "1.5", "abc"})
+    void historyRejectsInvalidLimits(String limit) throws Exception {
+        api.perform(get("/api/v1/scans").param("repository", "example/history").param("limit", limit))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void historyRequiresValidRepositoryAndOneLimit() throws Exception {
+        api.perform(get("/api/v1/scans")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REPOSITORY"));
+        api.perform(get("/api/v1/scans").param("repository", "https://other.example/a/b"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("INVALID_REPOSITORY"));
+        api.perform(get("/api/v1/scans").param("repository", "example/history").param("limit", "1", "2"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    @Transactional
+    void exportRejectsActiveAndUnknownScansWithoutAnAttachment() throws Exception {
+        var active = ScanStatus.accept("example/export", Instant.now());
+        store.insert(active);
+        api.perform(get("/api/v1/scans/" + active.id() + "/export"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("SCAN_IN_PROGRESS"))
+                .andExpect(header().doesNotExist("Content-Disposition"));
+        assertThat(store.claim(active.id(), Instant.now())).isTrue();
+        api.perform(get("/api/v1/scans/" + active.id() + "/export")).andExpect(status().isConflict());
+        for (String id : List.of("bad-id", UUID.randomUUID().toString())) {
+            api.perform(get("/api/v1/scans/" + id + "/export")).andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error.code").value("SCAN_NOT_FOUND"))
+                    .andExpect(header().doesNotExist("Content-Disposition"));
+        }
+    }
+
+    @Test
+    void readinessChecksPostgres() throws Exception {
+        api.perform(get("/api/v1/ready")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().json("{\"status\":\"ready\"}", JsonCompareMode.STRICT));
+    }
+
+    private void insertTerminal(UUID id, String repository, boolean verified, Instant finished) {
+        jdbc.update("""
+                INSERT INTO scans (id, repository_key, public_verified, state, accepted_at, deadline_at, finished_at,
+                                   ruleset_version, policy_version)
+                VALUES (?, ?, ?, 'failed', ?, ?, ?, '2', '1')
+                """, id, repository, verified, Timestamp.from(finished.minusSeconds(1)),
+                Timestamp.from(finished.plusSeconds(59)), Timestamp.from(finished));
+    }
+
+    private void assertRetained20(String repository) {
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM scans WHERE repository_key = ? AND finished_at IS NOT NULL
+                """, Integer.class, repository)).isEqualTo(20);
     }
 
     private String submit(String repository) throws Exception {

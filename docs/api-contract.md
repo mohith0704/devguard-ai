@@ -8,7 +8,9 @@ All endpoints use HTTPS outside local development. Base path `/api/v1`. JSON use
 | GET `/scans/{id}` | 200 with status DTO. Poll every two seconds while active, honor 429 retry timing and stop when terminal. |
 | GET `/scans/{id}/results` | 200 with terminal result DTO, including failure summaries. Return 409 `SCAN_IN_PROGRESS` while active. |
 | GET `/scans/{id}/export` | Same terminal result DTO with `Content-Type: application/json` and `Content-Disposition: attachment; filename="devguard-{id}.json"`. Same in-progress contract. |
-| GET `/scans?repository=owner%2Frepo&limit=10` | 200 `{"items":[...]}` with up to 20 terminal status summaries, default 10, newest finished first with ID tie-break. Only include scans that passed the public check. Use exact normalized repository slug. Empty history returns an empty list. |
+| GET `/scans?repository=owner%2Frepo&limit=10` | 200 `{"items":[...]}` with up to 20 terminal status summaries, default 10 and allowed range 1–20. Orders by finished time descending and then UUID descending. Excludes scans finished at least seven days ago. Only include scans that passed the public check. Use exact normalized repository slug. Empty history returns an empty list. |
+
+`GET /ready` returns HTTP 200 with `{"status":"ready"}` when the database connection validates, or HTTP 503 with `{"status":"unavailable"}` when it does not. Both responses use `Cache-Control: no-store`.
 
 ## Status and result payloads
 

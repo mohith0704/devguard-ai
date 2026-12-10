@@ -38,7 +38,7 @@ public class DevGuardApplication {
             public void addCorsMappings(CorsRegistry registry) {
                 registry.addMapping("/api/v1/scans/**").allowedOrigins(origin)
                         .allowedMethods("GET", "POST")
-                        .exposedHeaders("Location", "Retry-After");
+                        .exposedHeaders("Location", "Retry-After", "Content-Disposition");
             }
         };
     }

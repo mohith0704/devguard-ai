@@ -3,6 +3,8 @@ package dev.devguard.scan;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -17,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 class ScanStore {
+    static final int MAX_TERMINAL_SCANS = 20;
     private static final String UPDATE_WITH_CHECKS = """
             WITH terminal AS (%s RETURNING id, reason_code)
             INSERT INTO scan_checks (scan_id, check_id, outcome, reason_codes)
@@ -147,32 +150,49 @@ class ScanStore {
     void prune(Instant cutoff) {
         jdbc.update("""
                 DELETE FROM scans WHERE id IN (
-                    SELECT id FROM scans WHERE finished_at <= ? ORDER BY finished_at LIMIT 100
+                    SELECT id FROM (
+                        SELECT id, finished_at, row_number() OVER (
+                            PARTITION BY repository_key ORDER BY finished_at DESC, id DESC
+                        ) AS repository_rank
+                        FROM scans WHERE finished_at IS NOT NULL
+                    ) AS terminal
+                    WHERE finished_at <= ? OR repository_rank > ?
+                    ORDER BY finished_at, id LIMIT 100
                 )
-                """, at(cutoff));
+                """, at(cutoff), MAX_TERMINAL_SCANS);
     }
 
     void pruneRepository(String repository) {
         jdbc.update("""
                 DELETE FROM scans WHERE id IN (
-                    SELECT id FROM scans WHERE repository_key = ? AND public_verified AND finished_at IS NOT NULL
-                    ORDER BY finished_at DESC, id DESC OFFSET 20
+                    SELECT id FROM scans WHERE repository_key = ? AND finished_at IS NOT NULL
+                    ORDER BY finished_at DESC, id DESC LIMIT 100 OFFSET ?
                 )
-                """, repository);
+                """, repository, MAX_TERMINAL_SCANS);
+    }
+
+    List<ScanStatus> history(String repository, Instant cutoff, int limit) {
+        return jdbc.query("""
+                SELECT id, repository_key, state, accepted_at, deadline_at, finished_at, commit_sha, reason_code, score
+                FROM scans WHERE repository_key = ? AND public_verified AND finished_at > ?
+                ORDER BY finished_at DESC, id DESC LIMIT ?
+                """, ScanStore::scanStatus, repository, at(cutoff), Math.min(limit, MAX_TERMINAL_SCANS));
     }
 
     Optional<ScanStatus> find(UUID id, Instant cutoff) {
         return jdbc.query("""
                 SELECT id, repository_key, state, accepted_at, deadline_at, finished_at, commit_sha, reason_code, score
                 FROM scans WHERE id = ? AND (finished_at IS NULL OR finished_at > ?)
-                """, (row, index) -> {
-            Timestamp finished = row.getTimestamp("finished_at");
-            return new ScanStatus(row.getObject("id", UUID.class), row.getString("repository_key"),
-                    ScanStatus.State.valueOf(row.getString("state").toUpperCase(Locale.ROOT)),
-                    row.getTimestamp("accepted_at").toInstant(), row.getTimestamp("deadline_at").toInstant(),
-                    finished == null ? null : finished.toInstant(), row.getString("commit_sha"),
-                    row.getString("reason_code"), row.getObject("score", Integer.class));
-        }, id, at(cutoff)).stream().findFirst();
+                """, ScanStore::scanStatus, id, at(cutoff)).stream().findFirst();
+    }
+
+    private static ScanStatus scanStatus(ResultSet row, int index) throws SQLException {
+        Timestamp finished = row.getTimestamp("finished_at");
+        return new ScanStatus(row.getObject("id", UUID.class), row.getString("repository_key"),
+                ScanStatus.State.valueOf(row.getString("state").toUpperCase(Locale.ROOT)),
+                row.getTimestamp("accepted_at").toInstant(), row.getTimestamp("deadline_at").toInstant(),
+                finished == null ? null : finished.toInstant(), row.getString("commit_sha"),
+                row.getString("reason_code"), row.getObject("score", Integer.class));
     }
 
     private String encode(Object value) {

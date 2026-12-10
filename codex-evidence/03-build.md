@@ -51,3 +51,17 @@ Verified merged main `612d67440d671acfe38b51c6e6b858edbddf7ad2`, read the reposi
 `./mvnw clean verify` succeeded with **58 tests passed, 0 failures, 0 errors, and 0 skips**, including PostgreSQL 17.12 integration. Tests exercised parser scope, hostile XML, OSV ordering and limits, malformed and paginated results, timeouts, scoring and rollback. The PostgreSQL test verified a synthetic credential was absent from API output, persisted scan/check/finding data and captured logs. During development the new fixture exposed a score expectation that counted a credential appearing at two distinct locations as one. The fixture expectation now follows the published cap, and its rollback case forces an actual database write failure.
 
 A read-only OSV `POST https://api.osv.dev/v1/querybatch` for one public coordinate failed at the cloud HTTPS proxy with CONNECT 403 (curl HTTP status `000`). No live OSV response was obtained. HTTP fixtures verified the request/response handling, and runtime failures are represented as incomplete dependency checks. Managed, inherited, interpolated and snapshot Maven versions, unsupported npm entries or ecosystems, and OSV pages beyond the first remain outside coverage. Frontend, history, export and deployment remain outside Part 3.
+
+# Stage 3 Build, Part 4
+
+December 10, 2026 · Codex, based on GPT-6 per the session identity
+
+Verified merged main `efa6a4deeb34f4b9812d4d96481cf62070fe3389`, inspected repo guidance, specifications and tests, and branched as `build/backend-history-export`. Used Git and shell tooling, Maven Wrapper, Java 17, PostgreSQL in a disposable Docker container, MockMvc, and local HTTP requests to the packaged backend.
+
+- Added public-verified terminal history with normalized repository input, limits from 1 to 20 (default 10), a seven-day cutoff, and descending finish time and UUID ordering. Per-repository pruning and bounded scheduled cleanup enforce the terminal retention cap without removing active scans. Flyway V3 adds the retention index.
+- Added a JSON attachment that uses the same sanitized DTO and active/expired handling as the results endpoint. The attachment filename is derived from the validated scan UUID. Added database readiness with a generic response and connection validation within the existing pool budget.
+- Added local smoke instructions and a Java 17 GitHub Actions Maven verify job with a PostgreSQL 17 service and read-only repository permissions. Verified the exact checkout and setup-java pins against upstream tag refs, and parsed the workflow YAML and checked its configuration locally. Hosted workflow execution is tracked on the PR.
+
+Java 17 Maven Wrapper `clean verify` on PostgreSQL 17.12 succeeded with **71 tests passed, 0 failures, 0 errors, and 0 skips**. The suite verified ordering and limits, public filtering, expiry and cleanup, export DTO parity and synthetic secret exclusion, invalid requests and active exports, and the readiness success and failure responses. The packaged backend returned ready and public-only history against the same disposable PostgreSQL test data. Its JSON attachment matched the results response byte for byte and omitted the synthetic credential.
+
+The seven-day cutoff applies at read time. Physical retention cleanup also runs in batches, so cleanup retries can lag after a storage failure. Readiness tests database connectivity only. Live OSV connectivity was outside this part's verification.
