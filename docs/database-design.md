@@ -1,0 +1,16 @@
+# PostgreSQL data design
+
+Use Flyway migrations, UUID scan IDs, UTC timestamps with time zone, text enums with check constraints, structured JSONB for bounded scope and score details, and relational keys for scans, checks and findings.
+
+| Table | Columns and constraints |
+| --- | --- |
+| `scans` | `id uuid` PK, normalized `repository_key text`, `public_verified boolean` default false, nullable `commit_sha char(40)`, `state text`, `accepted_at`, `deadline_at`, nullable `started_at` and `finished_at`, nullable `reason_code text`, `ruleset_version` and `policy_version text`, nullable `score smallint` constrained to 0–100, nullable `scope jsonb` and `score_breakdown jsonb`. Constrain terminal rows to have finished time and active rows to have none. Commit SHA must be lowercase hex when present. |
+| `scan_checks` | `scan_id uuid` FK to scans with cascade, `check_id text`, `outcome text`, `reason_codes text[]`, `counts jsonb`. Composite PK `(scan_id, check_id)`. Include one outcome row per defined check for each terminal scan, including checks skipped after rejection or timeout. |
+| `findings` | `scan_id uuid`, `check_id text`, `finding_key text`, `rule_id text`, `severity text`, `severity_source text`, `message_code text`, `evidence jsonb`. PK `(scan_id, finding_key)`. Composite FK to scan_checks with cascade. Evidence holds only typed and sanitized location or dependency fields. Derive keys from sanitized canonical evidence dimensions, with a scan-local occurrence index if sanitized locations collide. Never hash or store suspected credential values. |
+
+Index public terminal history by `(repository_key, finished_at DESC, id DESC)` with a partial predicate for public verified terminal rows. Index active scans by deadline for recovery and terminal scans by finished time for retention. Finding retrieval uses the scan PK prefix and sorts in memory within the bounded result size.
+
+- Reserve worker capacity, insert the accepted scan row, and arrange dispatch. A dispatch failure or process crash after insert is recoverable by deadline expiry. Claim with a conditional accepted-to-running update.
+- Finalize in one short transaction. Lock the scan row, confirm its state and deadline, write check and finding rows, and update the terminal status and scoring data. A repeated finalization sees a terminal state and leaves it intact. Recovery uses the same row lock and writes skipped or failed check outcomes with its terminal transition. Enforce statement timeout within the remaining write budget. No externally visible half-published result.
+- Keep seven days and at most 20 terminal records per normalized repository. Prune with a scheduled batch delete using stable finish-time/ID ordering and FK cascades. Run repository pruning after publishing a terminal record, outside its publication transaction. History applies the seven-day cutoff and result limit even before cleanup. Expired result IDs return 404. Provider failures and rejections without verified public metadata are visible only by their scan ID.
+- Store no repository file bodies, provider credentials, source snippets or client IPs. History and export read from the same committed result. API exposes scan and check data through the typed sanitized DTO, with no generic JSON passthrough from persistence.
