@@ -7,9 +7,12 @@ import com.fasterxml.jackson.databind.ObjectReader;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -19,12 +22,15 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/scans")
 class ScanController {
     private static final int MAX_BODY = 2048;
+    private static final int DEFAULT_HISTORY_LIMIT = 10;
+    private static final Pattern COUNT = Pattern.compile("[0-9]{1,2}");
     private final ScanService scans;
     private final ObjectReader reader;
 
@@ -57,6 +63,27 @@ class ScanController {
                 .cacheControl(CacheControl.noStore()).body(scan);
     }
 
+    @GetMapping
+    ResponseEntity<History> history(@RequestParam(required = false) String repository,
+                                    @RequestParam(required = false) String limit) {
+        String slug = RepositorySlug.normalize(repository);
+        int count = historyLimit(limit);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new History(scans.history(slug, count)));
+    }
+
+    private int historyLimit(String limit) {
+        if (limit == null) {
+            return DEFAULT_HISTORY_LIMIT;
+        }
+        if (COUNT.matcher(limit).matches()) {
+            int count = Integer.parseInt(limit);
+            if (count >= 1 && count <= ScanStore.MAX_TERMINAL_SCANS) {
+                return count;
+            }
+        }
+        throw new ApiError(400, "INVALID_REQUEST", "Limit must be an integer from 1 to 20.");
+    }
+
     @GetMapping("/{id}")
     ResponseEntity<ScanStatus> status(@PathVariable String id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(scans.status(scanId(id)));
@@ -65,6 +92,15 @@ class ScanController {
     @GetMapping("/{id}/results")
     ResponseEntity<ScanResults> results(@PathVariable String id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(scans.results(scanId(id)));
+    }
+
+    @GetMapping("/{id}/export")
+    ResponseEntity<ScanResults> export(@PathVariable String id) {
+        UUID uuid = scanId(id);
+        ScanResults result = scans.results(uuid);
+        String attachment = ContentDisposition.attachment().filename("devguard-" + uuid + ".json").build().toString();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.CONTENT_DISPOSITION, attachment).body(result);
     }
 
     private UUID scanId(String id) {
@@ -106,6 +142,7 @@ class ScanController {
         return new ApiError(413, "REQUEST_TOO_LARGE", "Request body exceeds 2 KiB.");
     }
 
+    record History(List<ScanStatus> items) {}
     record ErrorEnvelope(ErrorBody error) {}
     record ErrorBody(String code, String message, UUID requestId) {}
 }

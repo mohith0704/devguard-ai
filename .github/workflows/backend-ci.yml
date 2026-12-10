@@ -1,0 +1,58 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: devguard
+          POSTGRES_USER: devguard
+          POSTGRES_PASSWORD: devguard-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U devguard -d devguard"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify backend with PostgreSQL
+        working-directory: backend
+        env:
+          DEVGUARD_POSTGRES_TEST: 'true'
+          DEVGUARD_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/devguard
+          DEVGUARD_DB_USER: devguard
+          DEVGUARD_DB_PASSWORD: devguard-ci
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/backend-verify.log"
+          if ./mvnw --batch-mode --no-transfer-progress verify 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          # Report the first build errors in check annotations for clients without log-download access.
+          while IFS= read -r line; do
+            line=${line//%/%25}
+            line=${line//$'\r'/%0D}
+            printf '::error::%s\n' "$line"
+          done < <(grep -m 8 -E '^\[ERROR\]|^curl:|^wget:|^Error:|^./mvnw:' "$log" || tail -8 "$log")
+          exit 1
