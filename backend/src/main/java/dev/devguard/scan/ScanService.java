@@ -22,16 +22,18 @@ class ScanService {
     private final ScanStore store;
     private final GithubClient github;
     private final Admission admission;
+    private final RepositoryChecks checks;
     private final Executor workers;
     private final Clock clock;
 
     ScanService(ScanStore store, GithubClient github, Admission admission,
-                @Qualifier("scanWorkers") Executor workers, Clock clock) {
+                @Qualifier("scanWorkers") Executor workers, Clock clock, RepositoryChecks checks) {
         this.store = store;
         this.github = github;
         this.admission = admission;
         this.workers = workers;
         this.clock = clock;
+        this.checks = checks;
     }
 
     synchronized ScanStatus submit(String repository) {
@@ -61,6 +63,13 @@ class ScanService {
         store.expire(id, now);
         return store.find(id, now.minus(RETENTION)).orElseThrow(
                 () -> new ApiError(404, "SCAN_NOT_FOUND", "Scan does not exist or has expired."));
+    }
+
+    ScanResults results(UUID id) {
+        admission.read();
+        Instant now = clock.instant();
+        store.expire(id, now);
+        return store.results(id, now.minus(RETENTION));
     }
 
     @Scheduled(fixedDelay = 1000)
@@ -109,18 +118,24 @@ class ScanService {
             publish(scan, state, failure.reason, publicVerified, null);
             return;
         }
-        publish(scan, ScanStatus.State.PARTIAL, "CHECKS_NOT_IMPLEMENTED", true, pin);
+        ScanResults.Report report = checks.inspect(scan.repository(), pin, budget);
+        store.finishReport(scan.id(), clock.instant(), pin, report);
+        pruneVerified(scan);
     }
 
     private void publish(ScanStatus scan, ScanStatus.State state, String reason,
                          boolean publicVerified, GithubClient.Pin pin) {
         store.finish(scan.id(), clock.instant(), state, reason, publicVerified, pin);
         if (publicVerified) {
-            try {
-                store.pruneRepository(scan.repository());
-            } catch (DataAccessException failure) {
-                LOG.warn("Per-repository scan retention cleanup failed for {}", scan.id());
-            }
+            pruneVerified(scan);
+        }
+    }
+
+    private void pruneVerified(ScanStatus scan) {
+        try {
+            store.pruneRepository(scan.repository());
+        } catch (DataAccessException failure) {
+            LOG.warn("Per-repository scan retention cleanup failed for {}", scan.id());
         }
     }
 }

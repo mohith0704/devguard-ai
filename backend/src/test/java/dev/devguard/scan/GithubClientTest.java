@@ -92,6 +92,8 @@ class GithubClientTest {
     @Test
     void providerRateLimitPausesNewSubmissions() {
         assertThatThrownBy(() -> client.verifyPublic("example/rate-limited", budget)).hasMessage("PROVIDER_COOLDOWN");
+        assertThatThrownBy(() -> client.verifyPublic("example/public", budget)).hasMessage("PROVIDER_COOLDOWN");
+        assertThat(requests).containsExactly("/repos/example/rate-limited");
         assertThatThrownBy(admission::submit)
                 .isInstanceOfSatisfying(ApiError.class, error -> assertThat(error.retryAfter).isPositive());
     }

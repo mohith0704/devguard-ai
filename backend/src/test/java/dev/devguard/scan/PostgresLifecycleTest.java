@@ -1,6 +1,7 @@
 package dev.devguard.scan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -10,19 +11,27 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
 @EnabledIfEnvironmentVariable(named = "DEVGUARD_POSTGRES_TEST", matches = "true")
 class PostgresLifecycleTest {
     @Autowired MockMvc api;
@@ -31,10 +40,17 @@ class PostgresLifecycleTest {
     @MockitoBean GithubClient github;
 
     @Test
-    void migratesAndPublishesPartialRejectionAndExpiredOutcomes() throws Exception {
+    void migratesAndPublishesPartialRejectionAndExpiredOutcomes(CapturedOutput output) throws Exception {
         when(github.verifyPublic(eq("example/public"), any())).thenReturn("main");
         var pin = new GithubClient.Pin("a".repeat(40), "b".repeat(40));
         when(github.pin(eq("example/public"), eq("main"), any())).thenReturn(pin);
+        String sentinel = "ghp_" + "S".repeat(36);
+        byte[] content = ("synthetic=" + sentinel + "\n").getBytes(StandardCharsets.UTF_8);
+        var file = new GithubClient.TreeEntry("README.md", GithubClient.blobSha(content), content.length,
+                GithubClient.EntryKind.FILE);
+        when(github.tree(eq("example/public"), eq(pin.treeSha()), any()))
+                .thenReturn(new GithubClient.Inventory(List.of(file), 1, 100, List.of()));
+        when(github.blob(eq("example/public"), eq(file), any())).thenReturn(content);
         when(github.verifyPublic(eq("example/private"), any()))
                 .thenThrow(new GithubClient.Failure("REPOSITORY_UNAVAILABLE"));
 
@@ -53,14 +69,24 @@ class PostgresLifecycleTest {
                 .andExpect(jsonPath("$.repository").value("example/public"))
                 .andExpect(jsonPath("$.state").value("partial"))
                 .andExpect(jsonPath("$.commitSha").value(pin.commitSha()))
-                .andExpect(jsonPath("$.reasonCode").value("CHECKS_NOT_IMPLEMENTED"))
+                .andExpect(jsonPath("$.reasonCode").value("CHECKS_INCOMPLETE"))
                 .andExpect(jsonPath("$.score").doesNotExist());
         UUID partialId = scanId(publicPath);
         assertThat(jdbc.queryForObject("SELECT tree_sha FROM scans WHERE id = ?", String.class, partialId))
                 .isEqualTo(pin.treeSha());
-        assertSkipped(partialId);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM findings WHERE scan_id = ?", Integer.class, partialId))
-                .isZero();
+        String response = api.perform(get(publicPath + "/results")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.scope.treeComplete").value(true))
+                .andExpect(jsonPath("$.findings[0].ruleId").value("GITHUB_TOKEN"))
+                .andExpect(jsonPath("$.findings[0].evidence.path").value("README.md"))
+                .andExpect(jsonPath("$.findings[0].evidence.line").value(1))
+                .andExpect(jsonPath("$.findings[1].ruleId").value("TEST_FILES_ABSENT"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(response).doesNotContain(sentinel);
+        assertThat(jdbc.queryForList("SELECT evidence::text FROM findings WHERE scan_id = ?", String.class, partialId))
+                .hasSize(2).allSatisfy(evidence -> assertThat(evidence).doesNotContain(sentinel));
+        assertThat(jdbc.queryForList("SELECT outcome FROM scan_checks WHERE scan_id = ?", String.class, partialId))
+                .containsExactlyInAnyOrder("skipped", "completed", "completed", "completed", "completed");
 
         String privatePath = submit("example/private");
         await(privatePath, ScanStatus.State.REJECTED);
@@ -68,6 +94,24 @@ class PostgresLifecycleTest {
                 .andExpect(jsonPath("$.reasonCode").value("REPOSITORY_UNAVAILABLE"))
                 .andExpect(jsonPath("$.commitSha").doesNotExist());
         assertSkipped(scanId(privatePath));
+        api.perform(get(privatePath + "/results")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.scan.state").value("rejected"))
+                .andExpect(jsonPath("$.findings").isEmpty());
+
+        ScanStatus active = ScanStatus.accept("example/active", Instant.now());
+        store.insert(active);
+        api.perform(get("/api/v1/scans/" + active.id() + "/results"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("SCAN_IN_PROGRESS"));
+
+        assertThat(store.claim(active.id(), Instant.now())).isTrue();
+        var duplicate = new ScanResults.Check("secrets", "completed", List.of(), Map.of(), List.of());
+        var report = new ScanResults.Report(ScanStatus.State.PARTIAL, "CHECKS_INCOMPLETE",
+                RepositoryChecks.emptyScope(null), List.of(duplicate, duplicate), List.of());
+        assertThatThrownBy(() -> store.finishReport(active.id(), Instant.now(), pin, report))
+                .isInstanceOf(DataAccessException.class);
+        assertThat(store.find(active.id(), Instant.EPOCH).orElseThrow().state()).isEqualTo(ScanStatus.State.RUNNING);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM scan_checks WHERE scan_id = ?", Integer.class, active.id()))
+                .isZero();
 
         ScanStatus abandoned = ScanStatus.accept("example/abandoned", Instant.now().minusSeconds(70));
         store.insert(abandoned);
@@ -80,6 +124,7 @@ class PostgresLifecycleTest {
         store.expireBatch(Instant.now());
         assertThat(store.find(abandoned.id(), Instant.EPOCH).orElseThrow().state()).isEqualTo(ScanStatus.State.FAILED);
         assertSkipped(abandoned.id());
+        assertThat(output.getAll()).doesNotContain(sentinel);
     }
 
     private String submit(String repository) throws Exception {

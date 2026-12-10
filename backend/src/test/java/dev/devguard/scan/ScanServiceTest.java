@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayDeque;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class ScanServiceTest {
@@ -22,7 +23,8 @@ class ScanServiceTest {
     private final GithubClient github = mock(GithubClient.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private final ArrayDeque<Runnable> work = new ArrayDeque<>();
-    private final ScanService service = new ScanService(store, github, new Admission(clock), work::addLast, clock);
+    private final ScanService service = new ScanService(store, github, new Admission(clock), work::addLast, clock,
+            new RepositoryChecks(github));
 
     @Test
     void acceptancePrecedesClaimAndVerifiedPinIsPartial() {
@@ -31,6 +33,8 @@ class ScanServiceTest {
         var pin = new GithubClient.Pin("a".repeat(40), "b".repeat(40));
         when(github.pin(eq("owner/repo"), eq("main"), any())).thenReturn(pin);
 
+        when(github.tree(eq("owner/repo"), eq(pin.treeSha()), any()))
+                .thenReturn(new GithubClient.Inventory(List.of(), 0, 60, List.of()));
         var accepted = service.submit("owner/repo");
         assertThat(accepted.state()).isEqualTo(ScanStatus.State.ACCEPTED);
         assertThat(accepted.deadlineAt()).isEqualTo(NOW.plusSeconds(60));
@@ -42,7 +46,11 @@ class ScanServiceTest {
         order.verify(store).claim(accepted.id(), NOW);
         order.verify(github).verifyPublic(eq("owner/repo"), any());
         order.verify(github).pin(eq("owner/repo"), eq("main"), any());
-        order.verify(store).finish(accepted.id(), NOW, ScanStatus.State.PARTIAL, "CHECKS_NOT_IMPLEMENTED", true, pin);
+        order.verify(github).tree(eq("owner/repo"), eq(pin.treeSha()), any());
+        var report = org.mockito.ArgumentCaptor.forClass(ScanResults.Report.class);
+        order.verify(store).finishReport(eq(accepted.id()), eq(NOW), eq(pin), report.capture());
+        assertThat(report.getValue().state()).isEqualTo(ScanStatus.State.PARTIAL);
+        assertThat(report.getValue().reason()).isEqualTo("CHECKS_INCOMPLETE");
     }
 
     @Test

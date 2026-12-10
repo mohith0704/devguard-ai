@@ -36,6 +36,10 @@ class Admission {
         consume(reads, clock.instant(), Duration.ofMinutes(1), 120);
     }
 
+    synchronized boolean providerCoolingDown() {
+        return clock.instant().isBefore(cooldownUntil);
+    }
+
     synchronized void coolDown(Instant until) {
         if (until.isAfter(cooldownUntil)) {
             cooldownUntil = until;

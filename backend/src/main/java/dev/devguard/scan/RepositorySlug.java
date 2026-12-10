@@ -12,7 +12,8 @@ final class RepositorySlug {
 
     static String normalize(String input) {
         var match = INPUT.matcher(input == null ? "" : input);
-        if (!match.matches() || match.group(2).equals(".") || match.group(2).equals("..")) {
+        if (!match.matches() || SecretSignatures.containsSignature(input)
+                || match.group(2).equals(".") || match.group(2).equals("..")) {
             throw new ApiError(400, "INVALID_REPOSITORY", "Enter a GitHub repository URL or owner/repo.");
         }
         return (match.group(1) + "/" + match.group(2)).toLowerCase(Locale.ROOT);
