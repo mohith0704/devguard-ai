@@ -1,31 +1,59 @@
 # Deployment guide
 
-This guide describes a future release. Vercel and Render are candidate hosts. Hosted configuration, runtime health and provider access are release gates. [Stage 5 review](code-review.md)
+DevGuard AI is prepared for a Render Docker web service, a static Vercel project, and persistent managed PostgreSQL. The account owner must provision these resources and complete the hosted release checks. [Release checklist](release-checklist.md)
 
-## Backend and PostgreSQL
+## 1. Provision managed PostgreSQL
 
-Use a single Java 17 Spring Boot instance for the MVP. Two workers and admission counters live inside the process. Select a host or container runtime with access to the persistent database and the provider HTTPS endpoints. Verify memory, cold starts and quotas on the selected plan. Build the executable JAR with the Maven Wrapper from `backend/`.
+Choose a persistent PostgreSQL 17 instance with backups and a retention policy suitable for the release. Use a dedicated database and application role with access to create and migrate its schema and to read and write scan data. Restrict network access to the backend as the providers allow. Provide the database user and password separately from the JDBC URL.
 
-```sh
-./mvnw -B package
-java -jar target/devguard-backend-0.1.0-SNAPSHOT.jar
-```
-
-The runtime must expose the port selected by `PORT` and terminate public HTTPS through its ingress. Set `DEVGUARD_DB_URL` to the PostgreSQL **JDBC** URL, `DEVGUARD_DB_USER` to the database user and `DEVGUARD_DB_PASSWORD` through the host’s secret manager. Give the application database role the access needed for Flyway V1–V3 and scan reads and writes. Keep database storage persistent across application restarts, and confirm backups and restoration before release.
-
-Require database TLS and verify the database host and CA. For a managed database, adapt this JDBC URL template to the selected provider and mount the trusted CA at the configured path.
+Use the provider's documented TLS DNS name and CA chain. Require authenticated TLS with PostgreSQL JDBC `sslmode=verify-full` so the driver checks both the certificate chain and the server name. Put the provider CA PEM bundle in a Render Secret File named `postgres-ca.pem`. Use a JDBC URL in this form, substituting the provider's DNS name, port and database.
 
 ```text
-jdbc:postgresql://<database-host>:5432/<database-name>?sslmode=verify-full&sslrootcert=/path/to/database-ca.pem
+jdbc:postgresql://<certificate-matching-host>:5432/<database>?sslmode=verify-full&sslrootcert=/etc/secrets/postgres-ca.pem
 ```
 
-Preserve the existing JDBC transport and SQL timeouts. Confirm the provider’s CA and DNS name before starting Flyway against the target database.
+Provider internal aliases might not appear in the database certificate. If the private endpoint fails hostname verification, obtain a provider-supported name that matches the certificate and is reachable from Render. When using a public database endpoint, confirm its ingress rules and your Render plan's outbound addresses before allowing access. Keep certificate verification enabled. The non-root runtime must be able to read the mounted CA. Confirm CA rotation procedures, then validate the selected endpoint from Render. The existing pool acquisition, SQL statement and JDBC transport timeouts remain configured in Spring Boot.
 
-## Frontend and CORS
+## 2. Create the Render backend
 
-Set the frontend project root to `frontend` and use the Node version in [.node-version](../frontend/.node-version). Configure `NEXT_PUBLIC_API_BASE_URL` to the public HTTPS backend base including `/api/v1`. The variable is embedded at build time. Rebuild if the API URL changes. Build with `npm ci` and `npm run build` and serve `out/` as static content.
+Connect the GitHub repository to Render. After the preparation PR is merged, create a Blueprint from [render.yaml](../render.yaml) on `main`. Review the billed Starter plan before approval. Use one service instance because worker admission and limits are process-local. Auto-deploy is disabled so release changes can be applied deliberately. The database is provisioned separately.
 
-Set backend `DEVGUARD_FRONTEND_ORIGIN` to the exact frontend origin, including scheme and any port, without a path or trailing slash. Confirm scan submission and status reads from the hosted browser and confirm an unrelated origin lacks the corresponding CORS response header. CORS governs browser access. Enforce ingress limits for direct API traffic as well.
+| Setting | Value |
+| --- | --- |
+| Service type and runtime | Public Web Service, Docker |
+| Branch and root directory | `main`, `backend` |
+| Dockerfile and context | `./Dockerfile` and `.`, both relative to `backend` |
+| Start command | Image entrypoint |
+| Port | Render sets `PORT`. The application uses that value and defaults to 8090 locally. |
+| Health check | `/api/v1/ready` |
+| `DEVGUARD_DB_URL` | JDBC URL with `sslmode=verify-full` and the CA path |
+| `DEVGUARD_DB_USER` | Dedicated PostgreSQL role |
+| `DEVGUARD_DB_PASSWORD` | Role password in Render environment settings |
+| `DEVGUARD_FRONTEND_ORIGIN` | Exact Vercel production origin such as `https://<frontend-host>`, with no path or trailing slash |
+| `DEVGUARD_GITHUB_TOKEN` | Optional public-read token in Render environment settings only |
+
+Supply the four Blueprint values when prompted and upload the CA Secret File before accepting readiness as verified. Use the stable Vercel production domain from the project settings for CORS. If that domain is assigned later, update `DEVGUARD_FRONTEND_ORIGIN` and redeploy the backend before testing in the browser. Check Render logs for Flyway migration and connection errors. Keep credentials out of logs, build arguments and Git.
+
+To build the production image locally from the repository root, run the command below. The build stage uses the Maven Wrapper. The runtime stage starts Java directly as UID and GID 10001 and contains the packaged application rather than the build toolchain. Run the test suite separately as CI does.
+
+```sh
+docker build -t devguard-api:local backend
+```
+
+## 3. Create the Vercel frontend
+
+Import the same repository in the Vercel dashboard. Set the production branch to `main` and the project root to `frontend`. [vercel.json](../frontend/vercel.json) selects the generic static build, runs `npm ci` and `npm run build`, and publishes `out`. Select Node.js 24.x in project settings. Local verification and CI use the exact patch in [.node-version](../frontend/.node-version). Review the patch reported by the hosted build because Vercel selects it for the chosen major.
+
+In the Vercel **Production** environment, set `NEXT_PUBLIC_API_BASE_URL` to the actual Render HTTPS service URL with the `/api/v1` suffix. Deploy or rebuild the frontend after setting it. The API base is embedded in the browser bundle. Store database credentials and GitHub tokens only in Render. Preview origins are separate origins and require separate backend configuration to use the API.
+
+Verify the deployed browser can submit a scan and read its status. For a CORS check from a terminal, set `BACKEND_ORIGIN` and `FRONTEND_ORIGIN` to the assigned HTTPS origins, then inspect the response below. The allowed origin should be reflected in `Access-Control-Allow-Origin`. Repeat with an unrelated origin and verify there is no `Access-Control-Allow-Origin` header for that origin. Apply ingress limits separately for direct API traffic.
+
+```sh
+curl -si -X OPTIONS "$BACKEND_ORIGIN/api/v1/scans" \
+  -H "Origin: $FRONTEND_ORIGIN" \
+  -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: Content-Type'
+```
 
 ## GitHub credentials and provider egress
 
