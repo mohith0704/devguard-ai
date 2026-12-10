@@ -16,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
@@ -27,15 +28,23 @@ class RepositoryChecks {
     private static final Pattern README = Pattern.compile("^readme(?:\\.(?:md|rst|txt))?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern TEST = Pattern.compile(
             "(?:^|/)(?:tests?|__tests__)/|(?:^|/)[^/]*(?:Test|Tests|IT)\\.java$|\\.(?:test|spec)\\.[cm]?[jt]sx?$");
+    private static final Set<String> ALTERNATIVE_LOCKS = Set.of("npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+            "bun.lock", "bun.lockb");
+    private static final Set<String> OTHER_MANIFESTS = Set.of("Cargo.toml", "Cargo.lock", "go.mod", "go.sum",
+            "requirements.txt", "pyproject.toml", "Pipfile", "poetry.lock", "Gemfile", "composer.json",
+            "build.gradle", "build.gradle.kts", "packages.lock.json", "pubspec.yaml");
     private static final Map<String, Integer> CAPS = Map.of(
             "githubRequests", ScanBudget.MAX_REQUESTS, "blobAttempts", ScanBudget.MAX_BLOBS,
             "fileBytes", ScanBudget.MAX_FILE_BYTES, "blobBytes", ScanBudget.MAX_BLOB_BYTES,
             "treeEntries", GithubClient.MAX_TREE_ENTRIES, "treeBytes", GithubClient.MAX_TREE_BYTES,
-            "findings", MAX_FINDINGS, "scanSeconds", 60);
+            "findings", MAX_FINDINGS, "scanSeconds", 60,
+            "osvRequests", ScanBudget.MAX_OSV_REQUESTS, "dependencyTuples", ScanBudget.MAX_PACKAGES);
     private final GithubClient github;
+    private final OsvClient osv;
 
-    RepositoryChecks(GithubClient github) {
+    RepositoryChecks(GithubClient github, OsvClient osv) {
         this.github = github;
+        this.osv = osv;
     }
 
     static Scope emptyScope(String reason) {
@@ -45,6 +54,7 @@ class RepositoryChecks {
     static String messageFor(String rule) {
         return switch (rule) {
             case "README_ABSENT" -> "No recognized root README was found.";
+            case "DEPENDENCY_ADVISORY" -> "OSV reported an advisory for the exact dependency version.";
             case "TEST_FILES_ABSENT" -> "No recognized test paths were found.";
             case "ACTION_NOT_PINNED" -> "Third-party action reference is not pinned to a full commit SHA.";
             case "GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "PRIVATE_KEY_MARKER" -> "Potential credential signature detected.";
@@ -69,6 +79,11 @@ class RepositoryChecks {
         private final CheckProgress readme = new CheckProgress("readme");
         private final CheckProgress tests = new CheckProgress("test-presence");
         private final CheckProgress workflows = new CheckProgress("workflow-pinning");
+        private final CheckProgress dependencies = new CheckProgress("dependency-osv");
+        private final TreeMap<DependencyManifests.Coordinate, String> packages = new TreeMap<>();
+        private int queriedPackages;
+        private int evaluatedPackages;
+        private int fileOrdinal;
         private final CheckProgress secrets = new CheckProgress("secrets");
         private final List<Finding> findings = new ArrayList<>();
         private final Map<String, Integer> omissions = new LinkedHashMap<>();
@@ -81,7 +96,7 @@ class RepositoryChecks {
             omit(reason);
             readme.started = attempted;
             tests.started = attempted;
-            for (CheckProgress progress : List.of(readme, tests, workflows, secrets)) {
+            for (CheckProgress progress : List.of(readme, tests, workflows, secrets, dependencies)) {
                 progress.gap(reason);
             }
             return report(ScanStatus.State.FAILED, reason, 0, 0, false);
@@ -90,34 +105,130 @@ class RepositoryChecks {
         Report inspect(String repository, GithubClient.Inventory tree) {
             tree.reasons().forEach(reason -> {
                 omit(reason);
-                List.of(readme, tests, workflows, secrets).forEach(check -> check.gap(reason));
+                List.of(readme, tests, workflows, secrets, dependencies).forEach(check -> check.gap(reason));
             });
             List<GithubClient.TreeEntry> files = tree.entries().stream()
                     .filter(this::regularFile)
-                    .sorted(Comparator.comparing((GithubClient.TreeEntry entry) -> !isWorkflow(entry))
+                    .sorted(Comparator.comparingInt((GithubClient.TreeEntry entry) ->
+                                    isManifest(entry) ? 0 : isWorkflow(entry) ? 1 : 2)
                             .thenComparing(GithubClient.TreeEntry::path)).toList();
 
             inspectPresence(readme, files, README, "README_ABSENT");
             inspectPresence(tests, files, TEST, "TEST_FILES_ABSENT");
 
-            for (var entry : files) {
+            detectDependencyScope(tree.entries());
+            for (int index = 0; index < files.size(); index++) {
+                var entry = files.get(index);
                 if (budget.workExpired()) {
                     omit("DEADLINE_EXCEEDED");
                     secrets.gap("DEADLINE_EXCEEDED");
-                    if (isWorkflow(entry)) {
+                    if (files.subList(index, files.size()).stream().anyMatch(RepositoryChecks::isWorkflow)) {
                         workflows.gap("DEADLINE_EXCEEDED");
+                    }
+                    if (isManifest(entry)) {
+                        dependencies.gap("DEADLINE_EXCEEDED");
                     }
                     break;
                 }
+                fileOrdinal = index + 1;
                 inspectFile(repository, entry);
             }
 
-            String reason = terminalReason();
-            boolean evidence = List.of(readme, tests, workflows, secrets).stream()
-                    .map(CheckProgress::result).anyMatch(check -> check.outcome().equals("completed")
-                            || check.outcome().equals("partial"));
-            return report(evidence ? ScanStatus.State.PARTIAL : ScanStatus.State.FAILED, reason,
-                    tree.inspected(), tree.bytes(), tree.reasons().isEmpty());
+            queryDependencies();
+            List<Check> checks = checkResults();
+            boolean complete = checks.stream().allMatch(check -> check.outcome().equals("completed"));
+            boolean evidence = checks.stream().anyMatch(check -> check.outcome().equals("completed")
+                    || check.outcome().equals("partial"));
+            return report(complete ? ScanStatus.State.COMPLETED
+                            : evidence ? ScanStatus.State.PARTIAL : ScanStatus.State.FAILED,
+                    complete ? null : terminalReason(), tree.inspected(), tree.bytes(), tree.reasons().isEmpty());
+        }
+
+        private void detectDependencyScope(List<GithubClient.TreeEntry> entries) {
+            var locks = new LinkedHashSet<String>();
+            for (var entry : entries) {
+                if (entry.kind() == GithubClient.EntryKind.FILE && "package-lock.json".equals(basename(entry.path()))) {
+                    locks.add(entry.path());
+                }
+            }
+            for (var entry : entries) {
+                String name = basename(entry.path());
+                if (ALTERNATIVE_LOCKS.contains(name)) {
+                    dependencyGap("UNSUPPORTED_LOCKFILE");
+                } else if (OTHER_MANIFESTS.contains(name)) {
+                    dependencyGap("UNSUPPORTED_DEPENDENCY_ECOSYSTEM");
+                } else if (isManifest(entry) && entry.kind() != GithubClient.EntryKind.FILE) {
+                    dependencyGap("UNSUPPORTED_MANIFEST_ENTRY");
+                } else if ("package.json".equals(name)
+                        && !locks.contains(entry.path().substring(0, entry.path().length() - name.length())
+                        + "package-lock.json")) {
+                    dependencyGap("NPM_LOCK_MISSING");
+                }
+            }
+        }
+
+        private void inspectManifest(GithubClient.TreeEntry entry, byte[] bytes, String path) {
+            dependencies.started = true;
+            var parsed = "pom.xml".equals(basename(entry.path()))
+                    ? DependencyManifests.maven(bytes) : DependencyManifests.npm(bytes);
+            parsed.gaps().forEach(this::dependencyGap);
+            if (parsed.gaps().isEmpty()) {
+                dependencies.inspected++;
+            }
+            for (var coordinate : parsed.coordinates()) {
+                if (!packages.containsKey(coordinate)) {
+                    packages.put(coordinate, path);
+                } else if (path != null && (packages.get(coordinate) == null || path.compareTo(packages.get(coordinate)) < 0)) {
+                    packages.put(coordinate, path);
+                }
+                if (packages.size() > ScanBudget.MAX_PACKAGES) {
+                    packages.pollLastEntry();
+                    dependencyGap("DEPENDENCY_TUPLE_LIMIT");
+                }
+            }
+        }
+
+        private void queryDependencies() {
+            var sorted = List.copyOf(packages.keySet());
+            for (int offset = 0; offset < sorted.size(); offset += ScanBudget.OSV_BATCH_SIZE) {
+                var batch = sorted.subList(offset, Math.min(sorted.size(), offset + ScanBudget.OSV_BATCH_SIZE));
+                List<OsvClient.Result> results;
+                dependencies.started = true;
+                int attempts = budget.osvRequests();
+                try {
+                    results = osv.query(batch, budget);
+                } catch (GithubClient.Failure failure) {
+                    dependencyGap(failure.reason);
+                    if (!failure.reason.equals("OSV_INVALID_RESPONSE")) {
+                        break;
+                    }
+                    continue;
+                } finally {
+                    if (budget.osvRequests() > attempts) {
+                        queriedPackages += batch.size();
+                    }
+                }
+                for (int index = 0; index < results.size(); index++) {
+                    var result = results.get(index);
+                    var coordinate = batch.get(index);
+                    result.gaps().forEach(this::dependencyGap);
+                    if (result.gaps().isEmpty()) {
+                        evaluatedPackages++;
+                    }
+                    for (var advisory : result.advisories().stream().sorted(Comparator.comparing(OsvClient.Advisory::id)).toList()) {
+                        if (!finding(dependencies, "DEPENDENCY_ADVISORY", "medium",
+                                Evidence.advisory(packages.get(coordinate), coordinate, advisory))) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        private void dependencyGap(String reason) {
+            if (dependencies.reasons.add(reason)) {
+                omit(reason);
+            }
         }
 
         private String terminalReason() {
@@ -129,6 +240,9 @@ class RepositoryChecks {
             }
             if (omissions.keySet().stream().anyMatch(code -> code.endsWith("_LIMIT") || code.equals("LIMIT_REACHED"))) {
                 return "LIMIT_REACHED";
+            }
+            if (omissions.containsKey("OSV_UNAVAILABLE")) {
+                return "OSV_UNAVAILABLE";
             }
             return "CHECKS_INCOMPLETE";
         }
@@ -173,29 +287,44 @@ class RepositoryChecks {
                 data = github.blob(repository, entry, budget);
             } catch (GithubClient.Failure failure) {
                 fileGap(workflow, failure.reason, budget.blobs() > startingAttempts);
+                if (isManifest(entry)) {
+                    dependencies.started |= budget.blobs() > startingAttempts;
+                    dependencyGap(failure.reason);
+                }
                 return;
             }
             String content;
             try {
                 content = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
             } catch (CharacterCodingException binary) {
-                excludeContent(workflow, "NON_TEXT_FILE");
+                excludeContent(entry, "NON_TEXT_FILE");
                 return;
             }
             if (content.indexOf(0) >= 0 || content.startsWith("version https://git-lfs.github.com/spec/v1")) {
-                excludeContent(workflow, content.indexOf(0) >= 0 ? "NON_TEXT_FILE" : "GIT_LFS_POINTER");
+                excludeContent(entry, content.indexOf(0) >= 0 ? "NON_TEXT_FILE" : "GIT_LFS_POINTER");
                 return;
             }
             String path = SecretSignatures.safePath(entry.path());
             inspectSecrets(content, path);
+            if (isManifest(entry)) {
+                if (budget.workExpired()) {
+                    dependencyGap("DEADLINE_EXCEEDED");
+                } else {
+                    inspectManifest(entry, data, path);
+                }
+            }
             if (workflow) {
                 inspectWorkflow(content, path);
             }
         }
 
-        private void excludeContent(boolean workflow, String reason) {
+        private void excludeContent(GithubClient.TreeEntry entry, String reason) {
             omit(reason);
-            if (workflow) {
+            if (isManifest(entry)) {
+                dependencies.started = true;
+                dependencyGap(reason);
+            }
+            if (isWorkflow(entry)) {
                 workflows.started = true;
                 workflows.gap(reason);
             }
@@ -223,7 +352,7 @@ class RepositoryChecks {
                 lineNumber++;
                 for (var signature : SecretSignatures.SUPPORTED) {
                     if (signature.matches(line)) {
-                        finding(secrets, signature.rule(), "high", new Evidence(path, lineNumber, null));
+                        finding(secrets, signature.rule(), "high", Evidence.location(path, lineNumber, null, fileOrdinal));
                     }
                 }
             }
@@ -245,7 +374,7 @@ class RepositoryChecks {
                 omit("INVALID_WORKFLOW");
             }
             for (int occurrence = 1; occurrence <= result.unpinned(); occurrence++) {
-                if (!finding(workflows, "ACTION_NOT_PINNED", "medium", new Evidence(path, null, occurrence))) {
+                if (!finding(workflows, "ACTION_NOT_PINNED", "medium", Evidence.location(path, null, occurrence, fileOrdinal))) {
                     break;
                 }
             }
@@ -260,7 +389,7 @@ class RepositoryChecks {
             }
             check.findings++;
             findings.add(new Finding(String.format(java.util.Locale.ROOT, "%04d", findings.size() + 1),
-                    check.id, rule, severity, "policy_rule", messageFor(rule), location));
+                    check.id, rule, severity, check == dependencies ? "policy_default" : "policy_rule", messageFor(rule), location));
             return true;
         }
 
@@ -269,12 +398,35 @@ class RepositoryChecks {
         }
 
         private Report report(ScanStatus.State state, String reason, int entries, int bytes, boolean complete) {
-            var deferred = new Check("dependency-osv", "skipped", List.of("CHECKS_NOT_IMPLEMENTED"), Map.of(), List.of());
             return new Report(state, reason, new Scope(CAPS, entries, bytes, complete, budget.requests(),
                     budget.blobs(), budget.blobBytes(), Map.copyOf(omissions)),
-                    List.of(secrets.result(), workflows.result(), deferred, readme.result(), tests.result()),
-                    List.copyOf(findings));
+                    checkResults(), List.copyOf(findings));
         }
+
+        private List<Check> checkResults() {
+            var check = dependencies.result();
+            Map<String, Integer> counts = new LinkedHashMap<>(check.counts());
+            counts.put("packagesCollected", packages.size());
+            counts.put("packagesQueried", queriedPackages);
+            counts.put("packagesEvaluated", evaluatedPackages);
+            counts.put("osvRequests", budget.osvRequests());
+            String outcome = check.outcome();
+            if (!check.reasonCodes().isEmpty()) {
+                outcome = evaluatedPackages > 0 || dependencies.findings > 0 ? "partial"
+                        : dependencies.started ? "failed" : "skipped";
+            }
+            return List.of(secrets.result(), workflows.result(), new Check(check.id(), outcome,
+                    check.reasonCodes(), Map.copyOf(counts), check.paths()), readme.result(), tests.result());
+        }
+    }
+
+    private static String basename(String path) {
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+
+    private static boolean isManifest(GithubClient.TreeEntry entry) {
+        String name = basename(entry.path());
+        return "package-lock.json".equals(name) || "pom.xml".equals(name);
     }
 
     private static boolean isWorkflow(GithubClient.TreeEntry entry) {

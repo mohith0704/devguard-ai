@@ -8,6 +8,10 @@ final class ScanBudget {
     static final int MAX_BLOBS = 50;
     static final int MAX_FILE_BYTES = 256 * 1024;
     static final int MAX_BLOB_BYTES = 2 * 1024 * 1024;
+    static final int MAX_OSV_REQUESTS = 5;
+    static final int OSV_BATCH_SIZE = 100;
+    static final int MAX_PACKAGES = MAX_OSV_REQUESTS * OSV_BATCH_SIZE;
+    private int osvRequests;
     private long blobBytes;
     private int blobs;
     private final LongSupplier ticker;
@@ -54,14 +58,32 @@ final class ScanBudget {
     }
 
     Duration nextRequest() {
-        long remaining = workDeadline - ticker.getAsLong();
-        if (remaining <= 0) {
-            throw new GithubClient.Failure("DEADLINE_EXCEEDED");
-        }
+        Duration timeout = requestTimeout();
         if (requests == MAX_REQUESTS) {
             throw new GithubClient.Failure("LIMIT_REACHED");
         }
         requests++;
+        return timeout;
+    }
+
+    int osvRequests() {
+        return osvRequests;
+    }
+
+    Duration nextOsvRequest() {
+        Duration timeout = requestTimeout();
+        if (osvRequests >= MAX_OSV_REQUESTS) {
+            throw new GithubClient.Failure("OSV_REQUEST_LIMIT");
+        }
+        osvRequests++;
+        return timeout;
+    }
+
+    private Duration requestTimeout() {
+        long remaining = workDeadline - ticker.getAsLong();
+        if (remaining <= 0) {
+            throw new GithubClient.Failure("DEADLINE_EXCEEDED");
+        }
         return Duration.ofNanos(Math.min(remaining, Duration.ofSeconds(5).toNanos()));
     }
 }

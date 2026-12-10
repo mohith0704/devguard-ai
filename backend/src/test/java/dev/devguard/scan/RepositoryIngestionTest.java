@@ -3,6 +3,7 @@ package dev.devguard.scan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -36,6 +37,8 @@ class RepositoryIngestionTest {
     private HttpServer server;
     private GithubClient client;
     private RepositoryChecks checks;
+    private final List<JsonNode> osvQueries = new CopyOnWriteArrayList<>();
+    private volatile boolean generateOsvResponses;
 
     @BeforeEach
     void start() throws IOException {
@@ -43,6 +46,15 @@ class RepositoryIngestionTest {
         server.createContext("/", exchange -> {
             String url = exchange.getRequestURI().toString();
             requests.add(url);
+            if (url.equals("/v1/querybatch")) {
+                JsonNode query = json.readTree(exchange.getRequestBody());
+                osvQueries.add(query);
+                if (generateOsvResponses) {
+                    var results = java.util.Collections.nCopies(query.path("queries").size(), Map.of());
+                    reply(exchange, 200, json.writeValueAsBytes(Map.of("results", results)));
+                    return;
+                }
+            }
             byte[] body = responses.get(url);
             reply(exchange, body == null ? 404 : 200, body == null ? bytes("{}") : body);
         });
@@ -50,7 +62,8 @@ class RepositoryIngestionTest {
         Clock clock = Clock.systemUTC();
         client = new GithubClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "",
                 json, new Admission(clock), clock);
-        checks = new RepositoryChecks(client);
+        checks = new RepositoryChecks(client, new OsvClient(
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/querybatch"), json));
     }
 
     @AfterEach
@@ -82,13 +95,15 @@ class RepositoryIngestionTest {
         assertThat(requests).containsExactly(TREE_REQUEST, blobUrl(workflow), blobUrl(readme), blobUrl(credentials),
                 blobUrl(test));
         assertThat(result.scope().treeComplete()).isTrue();
-        assertThat(result.state()).isEqualTo(ScanStatus.State.PARTIAL);
+        assertThat(result.state()).isEqualTo(ScanStatus.State.COMPLETED);
         assertThat(result.findings()).extracting(ScanResults.Finding::ruleId)
                 .containsExactly("ACTION_NOT_PINNED", "ACTION_NOT_PINNED", "GITHUB_TOKEN");
-        assertThat(result.findings().get(2).evidence()).isEqualTo(new ScanResults.Evidence(null, 2, null));
+        assertThat(result.findings().get(2).evidence().path()).isNull();
+        assertThat(result.findings().get(2).evidence().line()).isEqualTo(2);
         assertThat(check(result, "readme").paths()).containsExactly("README.md");
         assertThat(check(result, "test-presence").paths()).containsExactly("src/ExampleTest.java");
-        assertThat(check(result, "dependency-osv").outcome()).isEqualTo("skipped");
+        assertThat(check(result, "dependency-osv").outcome()).isEqualTo("completed");
+        assertThat(osvQueries).isEmpty();
         assertThat(json.writeValueAsString(result)).doesNotContain(fakeSecret, "floating-tag", "third-party/action");
     }
 
@@ -206,6 +221,65 @@ class RepositoryIngestionTest {
                       - uses: example/action@v1
                   two: *job
                 """)).isEqualTo(new WorkflowCheck.Result(0, false));
+    }
+
+    @Test
+    void scansMixedManifestsAndPreservesConfirmedFindingsWhenOneLookupIsIncomplete() throws Exception {
+        tree(false, List.of(file("pom.xml", """
+                <project><dependencies><dependency><groupId>org.example</groupId><artifactId>lib</artifactId>
+                <version>2.0</version></dependency></dependencies></project>
+                """), file("package-lock.json", """
+                {"lockfileVersion":3,"packages":{"":{},"node_modules/demo":{"version":"1.2.3"},
+                "node_modules/demo/node_modules/demo":{"version":"1.2.3"}}}
+                """), file("README.md", "fixture")));
+        responses.put("/v1/querybatch", bytes("""
+                {"results":[{"vulns":[{"id":"CVE-2020-1234"},{"id":"CVE-2020-1234"}]},
+                  {"vulns":[{"id":"GHSA-abcd-efgh-ijkl"}],"next_page_token":"omitted"}]}
+                """));
+        var report = checks.inspect(REPO, pin, budget);
+        assertThat(report.state()).isEqualTo(ScanStatus.State.PARTIAL);
+        assertThat(check(report, "dependency-osv").outcome()).isEqualTo("partial");
+        assertThat(check(report, "dependency-osv").counts()).containsEntry("packagesCollected", 2)
+                .containsEntry("packagesEvaluated", 1);
+        assertThat(osvQueries).hasSize(1);
+        var entries = osvQueries.get(0).path("queries");
+        assertThat(entries.get(0).path("package").path("name").asText()).isEqualTo("org.example:lib");
+        assertThat(entries.get(1).path("version").asText()).isEqualTo("1.2.3");
+        assertThat(report.findings().stream().filter(finding -> finding.checkId().equals("dependency-osv"))
+                .map(finding -> finding.evidence().advisoryId())).containsExactly("CVE-2020-1234", "GHSA-abcd-efgh-ijkl");
+        assertThat(HealthScoring.calculate(report).evaluatedWeight()).isEqualTo(70);
+    }
+
+    @Test
+    void boundsDistinctCoordinatesBeforeSendingFiveSortedBatches() throws Exception {
+        generateOsvResponses = true;
+        var packages = new LinkedHashMap<String, Object>();
+        for (int index = 500; index >= 0; index--) {
+            packages.put(String.format(java.util.Locale.ROOT, "node_modules/fixture-%03d", index),
+                    Map.of("version", "1.2.3"));
+        }
+        String lock = json.writeValueAsString(Map.of("lockfileVersion", 3, "packages", packages));
+        tree(false, List.of(file("package-lock.json", lock)));
+        var report = checks.inspect(REPO, pin, budget);
+        assertThat(report.reason()).isEqualTo("LIMIT_REACHED");
+        assertThat(check(report, "dependency-osv").reasonCodes()).containsExactly("DEPENDENCY_TUPLE_LIMIT");
+        assertThat(check(report, "dependency-osv").counts()).containsEntry("packagesEvaluated", 500);
+        assertThat(osvQueries).hasSize(5).allSatisfy(query -> assertThat(query.path("queries").size()).isEqualTo(100));
+        assertThat(osvQueries.get(0).path("queries").get(0).path("package").path("name").asText())
+                .isEqualTo("fixture-000");
+        assertThat(osvQueries.get(4).path("queries").get(99).path("package").path("name").asText())
+                .isEqualTo("fixture-499");
+    }
+
+    @Test
+    void reportsUnsupportedEcosystemAndMissingLockAsSkippedWork() throws Exception {
+        tree(false, List.of(file("package.json", "{}"), file("Cargo.toml", "# fixture")));
+        var report = checks.inspect(REPO, pin, budget);
+        assertThat(report.state()).isEqualTo(ScanStatus.State.PARTIAL);
+        assertThat(check(report, "dependency-osv").outcome()).isEqualTo("skipped");
+        assertThat(check(report, "dependency-osv").reasonCodes())
+                .contains("NPM_LOCK_MISSING", "UNSUPPORTED_DEPENDENCY_ECOSYSTEM");
+        assertThat(osvQueries).isEmpty();
     }
 
     private Map<String, Object> file(String path, String data) {
