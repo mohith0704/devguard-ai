@@ -278,6 +278,30 @@ class PostgresLifecycleTest {
                 .andExpect(content().json("{\"status\":\"ready\"}", JsonCompareMode.STRICT));
     }
 
+    @Test
+    @Transactional
+    void recoverySweepsAbandonedAcceptedAndRunningScansIdempotently() {
+        var now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        var queued = ScanStatus.accept("example/stranded-accepted", now.minusSeconds(61));
+        var running = ScanStatus.accept("example/stranded-running", now.minusSeconds(61));
+        var fresh = ScanStatus.accept("example/not-expired", now);
+        store.insert(queued);
+        store.insert(running);
+        store.insert(fresh);
+        assertThat(store.claim(running.id(), running.acceptedAt())).isTrue();
+
+        store.expireBatch(now);
+        store.expireBatch(now.plusSeconds(1));
+        for (ScanStatus abandoned : List.of(queued, running)) {
+            var recovered = store.find(abandoned.id(), Instant.EPOCH).orElseThrow();
+            assertThat(recovered.state()).isEqualTo(ScanStatus.State.FAILED);
+            assertThat(recovered.reasonCode()).isEqualTo("DEADLINE_EXCEEDED");
+            assertThat(recovered.finishedAt()).isEqualTo(now);
+            assertSkipped(abandoned.id());
+        }
+        assertThat(store.find(fresh.id(), Instant.EPOCH).orElseThrow().state()).isEqualTo(ScanStatus.State.ACCEPTED);
+    }
+
     private void insertTerminal(UUID id, String repository, boolean verified, Instant finished) {
         jdbc.update("""
                 INSERT INTO scans (id, repository_key, public_verified, state, accepted_at, deadline_at, finished_at,

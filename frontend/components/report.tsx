@@ -99,7 +99,8 @@ export function Report({
         <ul className="outcomes">
           {checks.map(check => <li key={check.id}>
             <div className="check-title"><strong>{label(check.id)}</strong><StatusPill state={check.outcome} /></div>
-            {check.reasonCodes.map(reason => <p key={reason} className="muted">{label(reason)}</p>)}
+            {check.reasonCodes.filter(reason => !failed || reason !== scan.reasonCode)
+              .map(reason => <p key={reason} className="muted">{label(reason)}</p>)}
             <p className="metrics">{Object.entries(check.counts).filter(([, count]) => count > 0)
               .map(([key, count]) => <span key={key}>{label(key)} <strong>{count.toLocaleString()}</strong></span>)}</p>
             {check.paths.length > 0 && <ul className="check-paths">{check.paths.map(path => <li key={path}><code>{path}</code></li>)}</ul>}
