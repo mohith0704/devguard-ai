@@ -12,13 +12,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.zaxxer.hikari.HikariDataSource;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Properties;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -46,6 +56,7 @@ class PostgresLifecycleTest {
     @Autowired MockMvc api;
     @Autowired ScanStore store;
     @Autowired JdbcTemplate jdbc;
+    @Autowired HikariDataSource dataSource;
     @MockitoBean GithubClient github;
     @MockitoBean OsvClient osv;
 
@@ -300,6 +311,34 @@ class PostgresLifecycleTest {
             assertSkipped(abandoned.id());
         }
         assertThat(store.find(fresh.id(), Instant.EPOCH).orElseThrow().state()).isEqualTo(ScanStatus.State.ACCEPTED);
+    }
+
+    @Test
+    void databaseDriverBoundsReadsWhenThePeerStopsResponding() throws Exception {
+        var properties = new Properties();
+        properties.putAll(dataSource.getDataSourceProperties());
+        assertThat(properties.getProperty("connectTimeout")).isEqualTo("2");
+        assertThat(properties.getProperty("socketTimeout")).isEqualTo("3");
+        assertThat(jdbc.queryForObject("SHOW statement_timeout", String.class)).isEqualTo("2s");
+
+        properties.setProperty("user", "test");
+        properties.setProperty("sslmode", "disable");
+        properties.setProperty("gssEncMode", "disable");
+        var connector = Executors.newSingleThreadExecutor();
+        try (var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(5_000);
+            String url = "jdbc:postgresql://127.0.0.1:" + listener.getLocalPort() + "/test";
+            var connection = connector.submit(() -> DriverManager.getConnection(url, properties));
+            try (var peer = listener.accept()) {
+                assertThat(peer.isConnected()).isTrue();
+                assertThatThrownBy(() -> connection.get(8, TimeUnit.SECONDS))
+                        .isInstanceOf(ExecutionException.class)
+                        .hasCauseInstanceOf(SQLException.class)
+                        .hasRootCauseInstanceOf(SocketTimeoutException.class);
+            }
+        } finally {
+            connector.shutdownNow();
+        }
     }
 
     private void insertTerminal(UUID id, String repository, boolean verified, Instant finished) {
