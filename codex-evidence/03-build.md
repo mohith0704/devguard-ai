@@ -65,3 +65,24 @@ Verified merged main `efa6a4deeb34f4b9812d4d96481cf62070fe3389`, inspected repo 
 Java 17 Maven Wrapper `clean verify` on PostgreSQL 17.12 succeeded with **71 tests passed, 0 failures, 0 errors, and 0 skips**. The suite verified ordering and limits, public filtering, expiry and cleanup, export DTO parity and synthetic secret exclusion, invalid requests and active exports, and the readiness success and failure responses. The packaged backend returned ready and public-only history against the same disposable PostgreSQL test data. Its JSON attachment matched the results response byte for byte and omitted the synthetic credential.
 
 The seven-day cutoff applies at read time. Physical retention cleanup also runs in batches, so cleanup retries can lag after a storage failure. Readiness tests database connectivity only. Live OSV connectivity was outside this part's verification.
+
+# Stage 3 Build, Part 5
+
+December 10, 2026 · Codex, based on GPT-6 per the session identity
+
+Verified merged main `f766bd2e7d1c52cf8a5d8129500cafce7f04d0fb`, read the repository guidance and design documents, and inspected the Spring Boot status, scope, findings, scoring and history DTOs. Used the cloud shell, Git, npm, Vitest, ESLint, TypeScript, Next.js, Chromium with Playwright, and a disposable local Spring Boot and PostgreSQL instance.
+
+- Built a responsive single-page frontend at `frontend/` with a public repository form, a check overview, dark and light themes, and keyboard navigation. The typed API client applies request timeouts. Polling checks active scans every two seconds, respects `Retry-After`, and stops on terminal status or deadline.
+- Added a results dashboard with pinned commit links, severity groups and evidence, check outcomes and scope, and the backend's score and deduction details. Added repository-scoped history with prior report navigation and a JSON attachment fetched from the existing export endpoint. The build uses static export and `NEXT_PUBLIC_API_BASE_URL`. No backend contract changes were needed.
+- Verified that test fixture identifiers were absent from the static output. Captured desktop landing, mobile landing and fixture-results screenshots under `/workspace/devguard-frontend-artifacts`. The report screenshot uses controlled test data.
+
+| Verification | Observed result |
+| --- | --- |
+| `npm run lint -- --max-warnings 0` | Passed with zero errors and warnings. |
+| `npm run typecheck` | Passed with zero TypeScript errors. |
+| `npm test` | 3 Vitest files, 29 tests passed, zero failures or skips. |
+| `npm run build` | Next.js 16.5.1 compiled, type-checked and exported the static landing route and built-in not-found route to `out/`. |
+| Chromium 156 fixture smoke | Passed keyboard submission, desktop and mobile layout, theme toggle, two active status polls, provisional report rendering, history, 409 recovery, 429 cooldown messaging, and export comparison. |
+| Chromium 156 with real local API | Scanned the public DevGuard AI repository and pinned the expected merged SHA. The backend returned `partial` with `LIMIT_REACHED`, including a file-read cap and unresolved Maven entries. The browser loaded the report and history, and the JSON download matched the results endpoint. |
+
+The frontend requires the public API base at build time and an approved origin in backend CORS settings. The live test used the local backend and cloud GitHub access. Hosting configuration and broader browser coverage were outside this verification.
