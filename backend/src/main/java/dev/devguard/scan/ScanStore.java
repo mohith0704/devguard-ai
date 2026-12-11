@@ -41,8 +41,9 @@ class ScanStore {
     void insert(ScanStatus scan) {
         jdbc.update("""
                 INSERT INTO scans (id, repository_key, state, accepted_at, deadline_at, ruleset_version, policy_version)
-                VALUES (?, ?, 'accepted', ?, ?, '2', ?)
-                """, scan.id(), scan.repository(), at(scan.acceptedAt()), at(scan.deadlineAt()), HealthScoring.VERSION);
+                VALUES (?, ?, 'accepted', ?, ?, ?, ?)
+                """, scan.id(), scan.repository(), at(scan.acceptedAt()), at(scan.deadlineAt()),
+                RepositoryChecks.RULESET_VERSION, HealthScoring.VERSION);
     }
 
     boolean claim(UUID id, Instant now) {

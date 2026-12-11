@@ -24,6 +24,7 @@ function Evidence({ finding, scan }: { finding: Finding; scan: ScanStatus }) {
         : <code>{location}</code>)}
       {!path && (line != null || occurrence != null) && <span>Path withheld{line != null ? ` · line ${line}` : ""}</span>}
       {occurrence != null && <span>Reference {occurrence}</span>}
+      {finding.evidence.context === "test_or_fixture" && <span>Test or fixture path. This match may be synthetic. Verify the source.</span>}
     </div>
   );
 }
@@ -33,7 +34,7 @@ export function Report({
 }: { result: ScanResults; downloading: boolean; downloadError: string | null; onDownload: () => void }) {
   const { scan, checks, scope, findings, scoreBreakdown } = result;
   const score = scoreBreakdown?.value ?? scan.score;
-  const provisional = score != null && (scoreBreakdown?.provisional ?? scan.state === "partial");
+  const provisional = score != null && (scan.state === "partial" || scoreBreakdown?.provisional);
   const failed = scan.state === "failed" || scan.state === "rejected";
   const inspected = Object.entries(scope.omissions);
   return (
@@ -47,13 +48,18 @@ export function Report({
           {scan.finishedAt && <p className="report-time">Finished <time dateTime={scan.finishedAt}>{formatDate(scan.finishedAt)}</time></p>}
         </div>
         <div className="report-score">
-          <div className={`score-ring${score == null ? " score-unavailable" : ""}`}
-            style={{ "--score": `${score ?? 0}%` } as CSSProperties}>
-            <div>{score == null ? <span>—</span> : <><strong>{score}</strong><small>/ 100</small></>}</div>
-          </div>
-          <div><strong>Health score</strong>
-            {score == null ? <p>Unavailable</p> : provisional ? <p className="caution">Provisional score</p> : <p>Completed checks</p>}
-          </div>
+          {provisional ? <div>
+            <p className="caution">Provisional score</p>
+            <p><strong>{score}</strong> / 100 on completed checks</p>
+            <p>{scoreBreakdown ? `${scoreBreakdown.evaluatedWeight} of 100 possible points evaluated`
+              : "Evaluated weight unavailable"}. Security coverage is incomplete.</p>
+          </div> : <>
+            <div className={`score-ring${score == null ? " score-unavailable" : ""}`}
+              style={{ "--score": `${score ?? 0}%` } as CSSProperties}>
+              <div>{score == null ? <span>—</span> : <><strong>{score}</strong><small>/ 100</small></>}</div>
+            </div>
+            <div><strong>Health score</strong><p>{score == null ? "Unavailable" : "Completed checks"}</p></div>
+          </>}
         </div>
         <div className="report-actions">
           <button className="button secondary" type="button" onClick={onDownload} disabled={downloading}>
@@ -66,7 +72,7 @@ export function Report({
       {scan.reasonCode && <div className={`notice ${failed ? "danger" : ""}`} role="status">
         <CircleAlert size={17} aria-hidden="true" />
         <p><strong>{failed ? "Scan could not complete" : "Coverage is incomplete"}</strong>
-          <span>{label(scan.reasonCode)}{provisional && " The score uses completed checks only."}</span></p>
+          <span>{label(scan.reasonCode)}</span></p>
       </div>}
 
       <section className="panel report-section" aria-labelledby="findings-heading">

@@ -70,7 +70,52 @@ class DependencyManifestsTest {
                 """));
         assertThat(result.gaps()).containsExactly("UNRESOLVED_MAVEN_MODEL", "UNRESOLVED_MAVEN_DEPENDENCY");
         assertThat(result.coordinates()).containsExactly(
-                new DependencyManifests.Coordinate("Maven", "org.example:exact", "1.2.Final"));
+                new DependencyManifests.Coordinate("Maven", "org.example:exact", "1.2.Final"),
+                new DependencyManifests.Coordinate("Maven", "org.example:managed", "3"));
+    }
+
+    @Test
+    void resolvesLocalPropertiesAndMatchingLocalManagementOnly() {
+        var result = DependencyManifests.maven(bytes("""
+                <project>
+                  <properties><lib.version> 5.1 </lib.version></properties>
+                  <dependencyManagement><dependencies>
+                    <dependency><groupId>org.example</groupId><artifactId>managed</artifactId><version>${lib.version}</version></dependency>
+                    <dependency><groupId>org.example</groupId><artifactId>unused</artifactId><version>7</version></dependency>
+                  </dependencies></dependencyManagement>
+                  <dependencies>
+                    <dependency><groupId>org.example</groupId><artifactId>managed</artifactId></dependency>
+                    <dependency><groupId>org.example</groupId><artifactId>explicit</artifactId><version>${lib.version}</version></dependency>
+                  </dependencies>
+                </project>
+                """));
+        assertThat(result.gaps()).isEmpty();
+        assertThat(result.coordinates()).containsExactly(
+                new DependencyManifests.Coordinate("Maven", "org.example:managed", "5.1"),
+                new DependencyManifests.Coordinate("Maven", "org.example:explicit", "5.1"));
+    }
+
+    @Test
+    void rejectsAmbiguousAndExternalMavenVersionsWithoutFetching() {
+        var result = DependencyManifests.maven(bytes("""
+                <project>
+                  <properties><ambiguous>1</ambiguous><ambiguous>2</ambiguous><env.VERSION>3</env.VERSION>
+                    <a>${b}</a><b>${a}</b></properties>
+                  <dependencyManagement><dependencies>
+                    <dependency><groupId>org.example</groupId><artifactId>bom</artifactId><version>6</version><type>pom</type><scope>import</scope></dependency>
+                    <dependency><groupId>org.example</groupId><artifactId>managed</artifactId><version>1</version></dependency>
+                    <dependency><groupId>org.example</groupId><artifactId>managed</artifactId><version>2</version></dependency>
+                  </dependencies></dependencyManagement>
+                  <dependencies>
+                    <dependency><groupId>org.example</groupId><artifactId>managed</artifactId></dependency>
+                    <dependency><groupId>org.example</groupId><artifactId>dupe</artifactId><version>${ambiguous}</version></dependency>
+                    <dependency><groupId>org.example</groupId><artifactId>env</artifactId><version>${env.VERSION}</version></dependency>
+                    <dependency><groupId>org.example</groupId><artifactId>cycle</artifactId><version>${a}</version></dependency>
+                  </dependencies>
+                </project>
+                """));
+        assertThat(result.coordinates()).isEmpty();
+        assertThat(result.gaps()).containsExactly("UNRESOLVED_MAVEN_MODEL", "UNRESOLVED_MAVEN_DEPENDENCY");
     }
 
     @Test
