@@ -5,6 +5,7 @@ import dev.devguard.scan.BoundedBody.Body;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -12,7 +13,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -21,7 +22,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -66,26 +69,37 @@ class GithubClient {
     }
 
     String verifyPublic(String slug, ScanBudget budget) {
-        JsonNode metadata = request("/repos/" + slug, budget);
+        JsonNode metadata;
+        try {
+            metadata = request("/repos/" + slug, budget);
+        } catch (Failure failure) {
+            if (failure.httpStatus == 404) {
+                throw new Failure("REPOSITORY_UNAVAILABLE");
+            }
+            throw failure;
+        }
         JsonNode privacy = metadata.path("private");
-        if (!"public".equals(metadata.path("visibility").textValue())
-                || !privacy.isBoolean() || privacy.booleanValue()) {
+        String visibility = metadata.path("visibility").textValue();
+        if (privacy.booleanValue() || "private".equals(visibility) || "internal".equals(visibility)) {
             throw new Failure("REPOSITORY_UNAVAILABLE");
         }
         String branch = metadata.path("default_branch").textValue();
-        if (branch == null || branch.isBlank() || branch.length() > 255) {
-            throw new Failure("REPOSITORY_UNAVAILABLE");
+        if (!"public".equals(visibility) || !privacy.isBoolean() || branch == null || branch.isBlank()
+                || branch.length() > 255 || branch.equals(".") || branch.equals("..")
+                || branch.chars().anyMatch(Character::isISOControl)) {
+            throw new Failure("GITHUB_INVALID_RESPONSE");
         }
         return branch;
     }
 
     Pin pin(String slug, String defaultBranch, ScanBudget budget) {
-        String ref = URLEncoder.encode("heads/" + defaultBranch, StandardCharsets.UTF_8).replace("+", "%20");
-        JsonNode commit = request("/repos/" + slug + "/commits/" + ref, budget);
-        String commitSha = commit.path("sha").asText("");
-        String treeSha = commit.path("commit").path("tree").path("sha").asText("");
-        if (!SHA.matcher(commitSha).matches() || !SHA.matcher(treeSha).matches()) {
-            throw new Failure("GITHUB_UNAVAILABLE");
+        // The branch endpoint selects a branch even when a tag has the same name.
+        String ref = URLEncoder.encode(defaultBranch, StandardCharsets.UTF_8).replace("+", "%20");
+        JsonNode commit = request("/repos/" + slug + "/branches/" + ref, budget).path("commit");
+        String commitSha = commit.path("sha").textValue();
+        String treeSha = commit.path("commit").path("tree").path("sha").textValue();
+        if (!validSha(commitSha) || !validSha(treeSha)) {
+            throw new Failure("GITHUB_INVALID_RESPONSE");
         }
         return new Pin(commitSha, treeSha);
     }
@@ -225,8 +239,12 @@ class GithubClient {
         }
     }
 
+    private static boolean validSha(String sha) {
+        return sha != null && SHA.matcher(sha).matches();
+    }
+
     private void requireSha(String sha) {
-        if (sha == null || !SHA.matcher(sha).matches()) {
+        if (!validSha(sha)) {
             throw new Failure("GITHUB_UNAVAILABLE");
         }
     }
@@ -234,13 +252,14 @@ class GithubClient {
     private JsonNode request(String path, ScanBudget budget) {
         Body response = fetch(path, budget, "application/vnd.github+json", MAX_RESPONSE_BYTES, false, null);
         try {
-            JsonNode body = json.readTree(response.bytes());
+            JsonNode body = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                    DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(response.bytes());
             if (body == null || !body.isObject()) {
-                throw new Failure("GITHUB_UNAVAILABLE");
+                throw new Failure("GITHUB_INVALID_RESPONSE");
             }
             return body;
         } catch (IOException invalid) {
-            throw new Failure("GITHUB_UNAVAILABLE");
+            throw new Failure("GITHUB_INVALID_RESPONSE");
         }
     }
 
@@ -254,44 +273,48 @@ class GithubClient {
                        boolean keepPrefix, IntConsumer countBytes) {
         requireProviderAvailable();
         Duration timeout = budget.nextRequest();
-        var builder = HttpRequest.newBuilder(origin.resolve(path)).timeout(timeout)
-                .header("Accept", mediaType)
-                .header("Accept-Encoding", "identity")
-                .header("X-GitHub-Api-Version", "2022-11-28").GET();
-        if (!token.isBlank()) {
-            builder.header("Authorization", "Bearer " + token);
-        }
-        var subscriber = new BoundedBody(limit, keepPrefix, countBytes);
-        var future = http.sendAsync(builder.build(), info -> {
-            if (info.statusCode() != 200) {
-                // Status and rate-limit headers are sufficient. Discard error bodies immediately.
-                return new BoundedBody(0, true, null);
-            }
-            return subscriber;
-        });
+        HttpRequest request;
         try {
-            var response = future.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
-            int status = response.statusCode();
-            boolean exhausted = response.headers().firstValue("X-RateLimit-Remaining").orElse("").equals("0");
-            if (status == 429 || exhausted || status == 403 && response.headers().firstValue("Retry-After").isPresent()) {
+            var builder = HttpRequest.newBuilder(origin.resolve(path)).timeout(timeout)
+                    .header("Accept", mediaType)
+                    .header("Accept-Encoding", "identity")
+                    .header("X-GitHub-Api-Version", "2022-11-28").GET();
+            if (!token.isBlank()) {
+                builder.header("Authorization", "Bearer " + token);
+            }
+            request = builder.build();
+        } catch (IllegalArgumentException invalidRequest) {
+            throw new Failure("GITHUB_UNAVAILABLE");
+        }
+
+        var subscriber = new BoundedBody(limit, keepPrefix, countBytes);
+        var future = http.sendAsync(request, info -> {
+            int status = info.statusCode();
+            var headers = info.headers();
+            boolean exhausted = headers.firstValue("X-RateLimit-Remaining").orElse("").equals("0");
+            if (status == 429 || (status == 200 || status == 403) && exhausted
+                    || status == 403 && headers.firstValue("Retry-After").isPresent()) {
                 Instant now = clock.instant();
-                Instant reset = response.headers().firstValueAsLong("X-RateLimit-Reset")
-                        .stream().mapToObj(Instant::ofEpochSecond).findFirst().orElse(now);
-                Instant retry = now.plusSeconds(response.headers().firstValueAsLong("Retry-After").orElse(60));
+                Instant reset = rateLimitTime(() -> Instant.ofEpochSecond(
+                        headers.firstValueAsLong("X-RateLimit-Reset").orElse(now.getEpochSecond())), now);
+                Instant retry = rateLimitTime(() -> now.plusSeconds(Math.max(0,
+                        headers.firstValueAsLong("Retry-After").orElse(60))), now.plusSeconds(60));
                 admission.coolDown(reset.isAfter(retry) ? reset : retry);
                 if (status != 200) {
                     throw new Failure("PROVIDER_COOLDOWN");
                 }
             }
-            if (status == 404 || status == 403 || status == 409) {
-                throw new Failure("REPOSITORY_UNAVAILABLE");
-            }
+            // Throw from the header handler so error response bodies are never read.
             if (status != 200) {
-                throw new Failure("GITHUB_UNAVAILABLE");
+                throw new Failure("GITHUB_HTTP_ERROR", status);
             }
-            if (!response.headers().firstValue("Content-Encoding").orElse("identity").equalsIgnoreCase("identity")) {
-                throw new Failure("GITHUB_UNAVAILABLE");
+            if (!headers.firstValue("Content-Encoding").orElse("identity").equalsIgnoreCase("identity")) {
+                throw new Failure("GITHUB_INVALID_RESPONSE");
             }
+            return subscriber;
+        });
+        try {
+            var response = future.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
             if (budget.workExpired()) {
                 throw new Failure("DEADLINE_EXCEEDED");
             }
@@ -299,9 +322,16 @@ class GithubClient {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new Failure("GITHUB_UNAVAILABLE");
-        } catch (ExecutionException | TimeoutException | java.time.DateTimeException
-                 | IllegalArgumentException exception) {
-            if (exception instanceof ExecutionException && exception.getCause() instanceof BoundedBody.ResponseTooLarge) {
+        } catch (TimeoutException timeoutReached) {
+            throw timeoutFailure(budget);
+        } catch (ExecutionException exception) {
+            if (exception.getCause() instanceof Failure failure) {
+                throw failure;
+            }
+            if (exception.getCause() instanceof HttpTimeoutException) {
+                throw timeoutFailure(budget);
+            }
+            if (exception.getCause() instanceof BoundedBody.ResponseTooLarge) {
                 throw new Failure(countBytes == null ? "LIMIT_REACHED" : "BLOB_SIZE_MISMATCH");
             }
             throw new Failure(budget.workExpired() ? "DEADLINE_EXCEEDED" : "GITHUB_UNAVAILABLE");
@@ -311,14 +341,33 @@ class GithubClient {
         }
     }
 
+    private static Instant rateLimitTime(Supplier<Instant> parse, Instant fallback) {
+        try {
+            return parse.get();
+        } catch (NumberFormatException | DateTimeException | ArithmeticException invalid) {
+            return fallback;
+        }
+    }
+
+    private static Failure timeoutFailure(ScanBudget budget) {
+        return new Failure(budget.workExpired() ? "DEADLINE_EXCEEDED" : "GITHUB_TIMEOUT");
+    }
+
     record Pin(String commitSha, String treeSha) {}
 
     static final class Failure extends RuntimeException {
         final String reason;
 
+        private final int httpStatus;
+
         Failure(String reason) {
+            this(reason, 0);
+        }
+
+        private Failure(String reason, int httpStatus) {
             super(reason);
             this.reason = reason;
+            this.httpStatus = httpStatus;
         }
     }
 

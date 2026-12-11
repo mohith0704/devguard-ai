@@ -81,8 +81,10 @@ class PostgresLifecycleTest {
         when(osv.query(eq(List.of(new DependencyManifests.Coordinate("npm", "example", "1.2.3"))), any()))
                 .thenReturn(List.of(new OsvClient.Result(List.of(new OsvClient.Advisory("CVE-2020-1234", null)), List.of())));
         when(github.blob(eq("example/public"), eq(file), any())).thenReturn(content);
-        when(github.verifyPublic(eq("example/private"), any()))
-                .thenThrow(new GithubClient.Failure("REPOSITORY_UNAVAILABLE"));
+        when(github.verifyPublic(eq("example/private"), any())).thenAnswer(invocation -> {
+            invocation.<ScanBudget>getArgument(1).nextRequest();
+            throw new GithubClient.Failure("REPOSITORY_UNAVAILABLE");
+        });
 
         api.perform(post("/api/v1/scans").contentType("application/json")
                 .content("{\"repository\":\"" + "x".repeat(2048) + "\"}"))
@@ -145,6 +147,7 @@ class PostgresLifecycleTest {
         assertSkipped(scanId(privatePath));
         api.perform(get(privatePath + "/results")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.scan.state").value("rejected"))
+                .andExpect(jsonPath("$.scope.githubRequests").value(1))
                 .andExpect(jsonPath("$.findings").isEmpty());
 
         ScanStatus active = ScanStatus.accept("example/active", Instant.now());
@@ -171,7 +174,7 @@ class PostgresLifecycleTest {
                 .andExpect(jsonPath("$.state").value("failed"))
                 .andExpect(jsonPath("$.reasonCode").value("DEADLINE_EXCEEDED"));
         store.finish(abandoned.id(), Instant.now(), ScanStatus.State.PARTIAL,
-                "CHECKS_NOT_IMPLEMENTED", true, pin);
+                "CHECKS_NOT_IMPLEMENTED", true, pin, 2);
         store.expireBatch(Instant.now());
         assertThat(store.find(abandoned.id(), Instant.EPOCH).orElseThrow().state()).isEqualTo(ScanStatus.State.FAILED);
         assertSkipped(abandoned.id());
