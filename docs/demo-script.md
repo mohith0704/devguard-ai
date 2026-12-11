@@ -2,9 +2,16 @@
 
 ## Prepare
 
-Start the local backend, PostgreSQL and frontend using the [README](../README.md#run-locally). Check readiness and provider access. Choose a small public repository and run one scan ahead of the recording so there is a recent report to reopen. Compare the report’s pinned SHA to GitHub. Keep the API and frontend visible in separate tabs only if the API is part of the walkthrough.
+Open the [production frontend](https://devguard-ai-frontend.vercel.app). Check readiness using the [deployment guide](deployment-guide.md#automated-release-checks). Run the small-repository scenario once ahead of recording so there is a recent report to reopen. For a local rehearsal, follow the [README](../README.md#run-locally). Compare the report’s pinned SHA to GitHub. Keep the API and frontend visible in separate tabs only if the API is part of the walkthrough.
 
 Use actual scan output for the live segment. The [verified fixture screenshot](images/report-fixture.png) can illustrate a provisional report if OSV is inaccessible or the live repository has no findings. Identify it as a controlled test case. Allow up to a minute for the scan and use that time to explain the pipeline.
+
+## Reproducible scenarios
+
+1. **Small repository.** Submit `https://github.com/octocat/Hello-World`. Stage 8 verified that the repository is public and its default branch is `master`. Compare the reported pinned SHA against the default branch at scan time. Inspect README/test presence, then open history and download JSON. The repository can change, so present the actual state and findings from the run.
+2. **Partial repository.** After the first scan finishes, submit `https://github.com/mohith0704/devguard-ai` and open **Inspection scope**. The reported historical production scan pinned `2ab6f494c2915e1bc4bd5eda3993ebf723fd7200`, saw 127 tree entries, used all 50 file reads, and made 53 GitHub requests. Its provisional 100/100 evaluated only 35 possible points. The Spring Boot parent left Maven metadata unresolved, and the private-key marker came from a synthetic test fixture. Preserve this distinction when explaining the finding. A fresh scan follows today's default branch and may produce different counts, findings or scores.
+
+## Walkthrough
 
 | Segment | Show | Say |
 | --- | --- | --- |
