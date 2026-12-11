@@ -121,17 +121,12 @@ class ScanService {
         } catch (GithubClient.Failure failure) {
             ScanStatus.State state = failure.reason.equals("REPOSITORY_UNAVAILABLE")
                     ? ScanStatus.State.REJECTED : ScanStatus.State.FAILED;
-            publish(scan, state, failure.reason, publicVerified, null);
+            store.finish(scan.id(), clock.instant(), state, failure.reason, publicVerified, null, budget.requests());
+            pruneRepository(scan);
             return;
         }
         ScanResults.Report report = checks.inspect(scan.repository(), pin, budget);
         store.finishReport(scan.id(), clock.instant(), pin, report);
-        pruneRepository(scan);
-    }
-
-    private void publish(ScanStatus scan, ScanStatus.State state, String reason,
-                         boolean publicVerified, GithubClient.Pin pin) {
-        store.finish(scan.id(), clock.instant(), state, reason, publicVerified, pin);
         pruneRepository(scan);
     }
 

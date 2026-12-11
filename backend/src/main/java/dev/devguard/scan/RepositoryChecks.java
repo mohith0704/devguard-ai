@@ -48,7 +48,11 @@ class RepositoryChecks {
     }
 
     static Scope emptyScope(String reason) {
-        return new Scope(CAPS, 0, 0, false, 0, 0, 0, reason == null ? Map.of() : Map.of(reason, 1));
+        return emptyScope(reason, 0);
+    }
+
+    static Scope emptyScope(String reason, int githubRequests) {
+        return new Scope(CAPS, 0, 0, false, githubRequests, 0, 0, reason == null ? Map.of() : Map.of(reason, 1));
     }
 
     static String messageFor(String rule) {

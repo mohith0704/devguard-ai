@@ -32,4 +32,4 @@ Use `{"error":{"code":"INVALID_REPOSITORY","message":"Enter a GitHub repository 
 | 429 | `RATE_LIMITED`, `SCAN_CAPACITY` or `PROVIDER_COOLDOWN`. Include `Retry-After` seconds. |
 | 503 | `SERVICE_UNAVAILABLE` for persistence or service health failures. No scan ID if acceptance could not be persisted. |
 
-Worker failures after acceptance are represented by terminal status and reason codes, including `REPOSITORY_UNAVAILABLE`, `GITHUB_UNAVAILABLE`, `OSV_UNAVAILABLE`, `DEADLINE_EXCEEDED` and `LIMIT_REACHED`. Keep source-specific check reasons even when another check succeeds.
+Worker failures after acceptance are represented by terminal status and reason codes, including `REPOSITORY_UNAVAILABLE`, `GITHUB_HTTP_ERROR`, `GITHUB_INVALID_RESPONSE`, `GITHUB_TIMEOUT`, `GITHUB_UNAVAILABLE`, `PROVIDER_COOLDOWN`, `OSV_UNAVAILABLE`, `DEADLINE_EXCEEDED` and `LIMIT_REACHED`. Keep source-specific check reasons even when another check succeeds.

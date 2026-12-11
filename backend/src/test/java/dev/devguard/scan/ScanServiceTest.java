@@ -61,7 +61,25 @@ class ScanServiceTest {
         var accepted = service.submit("owner/private");
         work.removeFirst().run();
         verify(github, never()).pin(any(), any(), any());
-        verify(store).finish(accepted.id(), NOW, ScanStatus.State.REJECTED, "REPOSITORY_UNAVAILABLE", false, null);
+        verify(store).finish(accepted.id(), NOW, ScanStatus.State.REJECTED, "REPOSITORY_UNAVAILABLE", false, null, 0);
+    }
+
+    @Test
+    void pinFailurePreservesPublicVerificationAndRequestCount() {
+        when(store.claim(any(), eq(NOW))).thenReturn(true);
+        when(github.verifyPublic(eq("owner/repo"), any())).thenAnswer(invocation -> {
+            invocation.<ScanBudget>getArgument(1).nextRequest();
+            return "main";
+        });
+        when(github.pin(eq("owner/repo"), eq("main"), any())).thenAnswer(invocation -> {
+            invocation.<ScanBudget>getArgument(2).nextRequest();
+            throw new GithubClient.Failure("GITHUB_HTTP_ERROR");
+        });
+        var accepted = service.submit("owner/repo");
+        work.removeFirst().run();
+
+        verify(github, never()).tree(any(), any(), any());
+        verify(store).finish(accepted.id(), NOW, ScanStatus.State.FAILED, "GITHUB_HTTP_ERROR", true, null, 2);
     }
 
     @Test

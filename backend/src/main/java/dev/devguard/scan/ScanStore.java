@@ -53,16 +53,17 @@ class ScanStore {
     }
 
     void finish(UUID id, Instant now, ScanStatus.State state, String reason, boolean publicVerified,
-                GithubClient.Pin pin) {
+                GithubClient.Pin pin, int githubRequests) {
         if (!state.terminal() || state == ScanStatus.State.COMPLETED) {
             throw new IllegalArgumentException("Part 1 finalizes partial, failed or rejected scans only");
         }
         jdbc.update(UPDATE_WITH_CHECKS.formatted("""
                 UPDATE scans SET state = ?, finished_at = ?, reason_code = ?, public_verified = ?,
-                    commit_sha = ?, tree_sha = ?
+                    commit_sha = ?, tree_sha = ?, scope = ?::jsonb
                 WHERE id = ? AND state = 'running' AND deadline_at > GREATEST(?, clock_timestamp())
                 """), state.databaseValue(), at(now), reason, publicVerified,
-                pin == null ? null : pin.commitSha(), pin == null ? null : pin.treeSha(), id, at(now));
+                pin == null ? null : pin.commitSha(), pin == null ? null : pin.treeSha(),
+                encode(RepositoryChecks.emptyScope(reason, githubRequests)), id, at(now));
     }
 
     @Transactional(timeout = 4)

@@ -37,8 +37,8 @@ const server = createServer(async (request, response) => {
     private: name === "private", visibility: name === "private" ? "private" : "public", default_branch: "main",
   });
   if (name === "private") return json(response, 404, {});
-  if (path === "/commits/heads%2Fmain") {
-    return json(response, 200, { sha: commitSha(slug), commit: { tree: { sha: rootSha(slug) } } });
+  if (path === "/branches/main") {
+    return json(response, 200, { commit: { sha: commitSha(slug), commit: { tree: { sha: rootSha(slug) } } } });
   }
   const files = repositoryFiles(slug);
   if (path === `/git/trees/${rootSha(slug)}` && url.search === "?recursive=1") {

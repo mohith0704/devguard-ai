@@ -91,7 +91,7 @@ test("keyboard scan completes with pinned evidence, safe export and reproducible
 
   const after = await audit(request);
   expect(after.requests.slice(before.requests.length).map(entry => entry.path).sort()).toEqual([
-    `/repos/${mainRepo}`, `/repos/${mainRepo}/commits/heads%2Fmain`,
+    `/repos/${mainRepo}`, `/repos/${mainRepo}/branches/main`,
     `/repos/${mainRepo}/git/trees/${rootSha(mainRepo)}?recursive=1`, "/v1/querybatch",
     ...repositoryFiles(mainRepo).map(file => `/repos/${mainRepo}/git/blobs/${file.sha}`),
   ].sort());
