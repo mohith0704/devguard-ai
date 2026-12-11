@@ -1,6 +1,16 @@
 # Deployment guide
 
-DevGuard AI is prepared for a Render Docker web service, a static Vercel project, and persistent managed PostgreSQL. The account owner must provision these resources and complete the hosted release checks. [Release checklist](release-checklist.md)
+DevGuard AI is deployed on Render and Vercel. The settings below also apply when recreating these resources. [Release checklist](release-checklist.md)
+
+| Production setting | Value |
+| --- | --- |
+| Frontend | [https://devguard-ai-frontend.vercel.app](https://devguard-ai-frontend.vercel.app) |
+| Backend | [https://devguard-ai-ala7.onrender.com](https://devguard-ai-ala7.onrender.com) |
+| Readiness | [https://devguard-ai-ala7.onrender.com/api/v1/ready](https://devguard-ai-ala7.onrender.com/api/v1/ready) |
+| Vercel `NEXT_PUBLIC_API_BASE_URL` | `https://devguard-ai-ala7.onrender.com/api/v1` |
+| Render `DEVGUARD_FRONTEND_ORIGIN` | `https://devguard-ai-frontend.vercel.app` |
+
+The frontend URL comes from the GitHub repository homepage and the backend URL from the production scan report. The Stage 8 workspace proxy blocked both hosted probes with CONNECT HTTP 403. Run the production smoke workflow from GitHub Actions to verify reachability and CORS in an independent environment.
 
 ## 1. Provision managed PostgreSQL
 
@@ -16,7 +26,7 @@ Provider internal aliases might not appear in the database certificate. If the p
 
 ## 2. Create the Render backend
 
-Connect the GitHub repository to Render. After the preparation PR is merged, create a Blueprint from [render.yaml](../render.yaml) on `main`. Review the billed Starter plan before approval. Use one service instance because worker admission and limits are process-local. Auto-deploy is disabled so release changes can be applied deliberately. The database is provisioned separately.
+Connect the GitHub repository to Render. When recreating the service, create a Blueprint from [render.yaml](../render.yaml) on `main`. Review the billed Starter plan before approval. Use one service instance because worker admission and limits are process-local. Auto-deploy is disabled so release changes can be applied deliberately. The database is provisioned separately.
 
 | Setting | Value |
 | --- | --- |
@@ -69,7 +79,21 @@ curl -fsS --max-time 10 -H 'Content-Type: application/json' \
   https://api.osv.dev/v1/querybatch
 ```
 
-Check that GitHub returns expected repository metadata and usable quota and that OSV returns a `results` array for the query. Then run a scan through the actual application to verify pinned GitHub reads, OSV handling and the configured runtime identity. The review environment reached GitHub. Its cloud proxy blocked OSV CONNECT with HTTP 403. Hosted egress remains unverified.
+Check that GitHub returns expected repository metadata and usable quota and that OSV returns a `results` array for the query. Then run a scan through the actual application to verify pinned GitHub reads, OSV handling and the configured runtime identity. The review environment reached GitHub. Its cloud proxy blocked OSV CONNECT with HTTP 403. The reported production scan confirms GitHub access for that run. Confirm OSV querybatch access separately. A readiness response only checks database connectivity.
+
+## Automated release checks
+
+`Release checks` validates checked-in Render and Vercel settings and exercises the smoke probe against controlled HTTP fixtures on pull requests and pushes to `main`. Backend and Frontend CI continue to run the builds and application tests. The optional `production-smoke` job runs only via **Actions → Release checks → Run workflow** on `main`. Run it after a deliberate deployment. It checks database readiness, the frontend HTML, and allowed and rejected CORS preflights. It issues only GET and OPTIONS requests and uses no deployment credentials.
+
+Run the same checks locally from the repository root with Python 3.11 or newer, PyYAML 6.0.3 for configuration validation, and curl. The live check uses the public production origins above.
+
+```sh
+python3 scripts/release_smoke.py config
+python3 -B -m unittest discover -s scripts -p 'test_release_smoke.py'
+python3 scripts/release_smoke.py live
+```
+
+A successful smoke run does not exercise GitHub, OSV or scan writes. Run the [demo scenarios](demo-script.md#reproducible-scenarios) for scan behavior. Large repositories may hit the 50-file-read limit, other resource caps or unresolved dependency metadata. A partial score summarizes completed checks and should be read with its evaluated weight.
 
 ## Readiness, restart and release validation
 

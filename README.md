@@ -110,4 +110,4 @@ The scanner looks for known signatures in eligible text. Dependency matching sup
 
 [Mobile landing page](docs/images/landing-mobile.png) · [Results dashboard with controlled test data](docs/images/report-fixture.png). These are screenshots from local Chromium verification.
 
-DevGuard has been exercised locally and in CI. The hosted release is pending. The [deployment guide](docs/deployment-guide.md) covers configuration and verification, the [release checklist](docs/release-checklist.md) tracks the open gates, and the [demo script](docs/demo-script.md) describes a local walkthrough.
+DevGuard is available on [Vercel](https://devguard-ai-frontend.vercel.app) with a [Render API](https://devguard-ai-ala7.onrender.com/api/v1/ready). The [deployment guide](docs/deployment-guide.md) explains the smoke checks, the [release checklist](docs/release-checklist.md) tracks open verification steps, and the [demo script](docs/demo-script.md) covers a small repository and a partial scan.

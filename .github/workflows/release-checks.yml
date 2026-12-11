@@ -1,0 +1,40 @@
+name: Release checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  configuration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install pinned YAML parser
+        run: python3 -m venv "$RUNNER_TEMP/release-checks" && "$RUNNER_TEMP/release-checks/bin/pip" install PyYAML==6.0.3
+      - name: Verify deployment configuration and smoke checks
+        run: |
+          "$RUNNER_TEMP/release-checks/bin/python" scripts/release_smoke.py config
+          "$RUNNER_TEMP/release-checks/bin/python" -B -m unittest discover -s scripts -p 'test_release_smoke.py'
+
+  production-smoke:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    concurrency:
+      group: devguard-production-smoke
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Probe readiness, frontend and CORS
+        run: python3 scripts/release_smoke.py live
