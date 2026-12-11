@@ -33,3 +33,5 @@ Use `{"error":{"code":"INVALID_REPOSITORY","message":"Enter a GitHub repository 
 | 503 | `SERVICE_UNAVAILABLE` for persistence or service health failures. No scan ID if acceptance could not be persisted. |
 
 Worker failures after acceptance are represented by terminal status and reason codes, including `REPOSITORY_UNAVAILABLE`, `GITHUB_HTTP_ERROR`, `GITHUB_INVALID_RESPONSE`, `GITHUB_TIMEOUT`, `GITHUB_UNAVAILABLE`, `PROVIDER_COOLDOWN`, `OSV_UNAVAILABLE`, `DEADLINE_EXCEEDED` and `LIMIT_REACHED`. Keep source-specific check reasons even when another check succeeds.
+
+Secret evidence may include `context: "test_or_fixture"` based on the file path. This identifies a likely test location. The finding retains its severity, and the credential match is redacted. Earlier reports may omit the field.

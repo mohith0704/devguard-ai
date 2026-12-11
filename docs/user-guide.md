@@ -18,9 +18,11 @@ Private and missing repositories produce the same unavailable outcome. A provide
 
 A **Completed** scan finished all applicable checks within their supported scope. **Partial** means at least some usable evidence is available alongside incomplete checks. **Failed** means the scan could not yield usable results. **Rejected** means repository access or public visibility could not be confirmed. Inspect **Check outcomes** and **Inspection scope** for skipped files, unsupported inputs, provider errors and limits. Zero reported findings describe only the inspected scope.
 
+A credential match under a test or fixture path may be synthetic. Check the source before deciding how to handle the finding. The scanner retains the match and its severity.
+
 ## Understand the score
 
-**Health score** reflects detected findings and deductions under the versioned scoring policy. On a partial scan, the **Provisional score** is normalized from completed checks only. The **Score deductions** section shows the evaluated weight and the excluded checks. A scan with no completed checks has no score. Compare complete scores only when they use the same policy and ruleset. [Scoring policy](scoring-policy.md)
+**Health score** reflects detected findings and deductions under the versioned scoring policy. On a partial scan, the **Provisional score** is normalized from completed checks only. The **Score deductions** section shows the evaluated weight and the excluded checks. The report shows the evaluated weight alongside the provisional score. For example, 100/100 with 35 points evaluated means the completed checks earned all 35 available points. Security coverage remains incomplete. A scan with no completed checks has no score. Compare complete scores only when they use the same policy and ruleset. [Scoring policy](scoring-policy.md)
 
 ## Reopen and download reports
 

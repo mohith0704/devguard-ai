@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -22,12 +23,22 @@ import org.springframework.stereotype.Component;
 
 @Component
 class RepositoryChecks {
+    static final String RULESET_VERSION = "3";
     private static final int MAX_FINDINGS = 500;
     private static final int MAX_EVIDENCE_PATHS = 20;
     private static final Pattern WORKFLOW = Pattern.compile("\\.github/workflows/[^/]+\\.ya?ml", Pattern.CASE_INSENSITIVE);
     private static final Pattern README = Pattern.compile("^readme(?:\\.(?:md|rst|txt))?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern TEST = Pattern.compile(
             "(?:^|/)(?:tests?|__tests__)/|(?:^|/)[^/]*(?:Test|Tests|IT)\\.java$|\\.(?:test|spec)\\.[cm]?[jt]sx?$");
+    private static final Pattern TEST_OR_FIXTURE = Pattern.compile(
+            "(?:^|/)(?:e2e|__fixtures__|fixtures?|testdata)/", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CONFIG_FILE = Pattern.compile(
+            "(?:\\.env(?:\\..*)?|\\.npmrc|\\.pypirc|\\.netrc|(?:dockerfile|makefile)(?:\\..*)?"
+                    + "|.*\\.(?:ya?ml|json|toml|ini|properties|conf|cfg|xml|tf|tfvars|pem|key|p12))");
+    private static final Pattern SOURCE_FILE = Pattern.compile(
+            ".*\\.(?:[cm]?[jt]sx?|java|kt|py|rb|php|go|rs|cs|sh|bash|ps1|sql|c|cpp|h|swift)");
+    private static final Pattern ASSET_FILE = Pattern.compile(
+            ".*\\.(?:png|jpe?g|gif|webp|ico|bmp|pdf|woff2?|ttf|mp[34]|zip|gz|jar|class)");
     private static final Set<String> ALTERNATIVE_LOCKS = Set.of("npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
             "bun.lock", "bun.lockb");
     private static final Set<String> OTHER_MANIFESTS = Set.of("Cargo.toml", "Cargo.lock", "go.mod", "go.sum",
@@ -113,8 +124,8 @@ class RepositoryChecks {
             });
             List<GithubClient.TreeEntry> files = tree.entries().stream()
                     .filter(this::regularFile)
-                    .sorted(Comparator.comparingInt((GithubClient.TreeEntry entry) ->
-                                    isManifest(entry) ? 0 : isWorkflow(entry) ? 1 : 2)
+                    .sorted(Comparator.comparingInt(RepositoryChecks::filePriority)
+                            .thenComparingLong(GithubClient.TreeEntry::size)
                             .thenComparing(GithubClient.TreeEntry::path)).toList();
 
             inspectPresence(readme, files, README, "README_ABSENT");
@@ -309,7 +320,7 @@ class RepositoryChecks {
                 return;
             }
             String path = SecretSignatures.safePath(entry.path());
-            inspectSecrets(content, path);
+            inspectSecrets(content, path, testOrFixture(entry.path()));
             if (isManifest(entry)) {
                 if (budget.workExpired()) {
                     dependencyGap("DEADLINE_EXCEEDED");
@@ -344,7 +355,7 @@ class RepositoryChecks {
             }
         }
 
-        private void inspectSecrets(String content, String path) {
+        private void inspectSecrets(String content, String path, boolean testOrFixture) {
             secrets.started = true;
             int lineNumber = 0;
             for (var lines = content.lines().iterator(); lines.hasNext();) {
@@ -356,7 +367,8 @@ class RepositoryChecks {
                 lineNumber++;
                 for (var signature : SecretSignatures.SUPPORTED) {
                     if (signature.matches(line)) {
-                        finding(secrets, signature.rule(), "high", Evidence.location(path, lineNumber, null, fileOrdinal));
+                        finding(secrets, signature.rule(), "high",
+                                Evidence.secret(path, lineNumber, fileOrdinal, testOrFixture));
                     }
                 }
             }
@@ -422,6 +434,19 @@ class RepositoryChecks {
             return List.of(secrets.result(), workflows.result(), new Check(check.id(), outcome,
                     check.reasonCodes(), Map.copyOf(counts), check.paths()), readme.result(), tests.result());
         }
+    }
+
+    private static int filePriority(GithubClient.TreeEntry entry) {
+        if (isManifest(entry)) return 0;
+        if (isWorkflow(entry)) return 1;
+        String name = basename(entry.path()).toLowerCase(Locale.ROOT);
+        if (CONFIG_FILE.matcher(name).matches()) return 2;
+        if (SOURCE_FILE.matcher(name).matches() || testOrFixture(entry.path())) return 3;
+        return ASSET_FILE.matcher(name).matches() ? 5 : 4;
+    }
+
+    private static boolean testOrFixture(String path) {
+        return TEST.matcher(path).find() || TEST_OR_FIXTURE.matcher(path).find();
     }
 
     private static String basename(String path) {

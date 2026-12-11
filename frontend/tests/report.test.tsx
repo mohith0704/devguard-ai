@@ -20,6 +20,21 @@ describe("report rendering", () => {
     expect(markup).toContain("Download JSON");
   });
 
+  it("puts evaluated weight beside a provisional 100 and contextualizes fixture findings", () => {
+    const finding = { ...report.findings[0], evidence: {
+      ...report.findings[0].evidence, context: "test_or_fixture" as const,
+    } };
+    const result = { ...report, findings: [finding], scoreBreakdown: {
+      ...report.scoreBreakdown!, value: 100, evaluatedWeight: 35, earnedPoints: 35,
+    } };
+    const markup = renderToStaticMarkup(<Report result={result} downloading={false} downloadError={null} onDownload={vi.fn()} />);
+    expect(markup).toContain("35 of 100 possible points evaluated. Security coverage is incomplete.");
+    expect(markup).toContain("<strong>100</strong> / 100 on completed checks");
+    expect(markup).not.toContain("score-ring");
+    expect(markup).toContain("Test or fixture path. This match may be synthetic.");
+    expect(markup).toContain("High severity");
+  });
+
   it("shows unavailable score and coverage-qualified empty findings", () => {
     const result = { ...report, findings: [], scoreBreakdown: null, scan: { ...report.scan, score: null } };
     const markup = renderToStaticMarkup(<Report result={result} downloading={false} downloadError={null} onDownload={vi.fn()} />);

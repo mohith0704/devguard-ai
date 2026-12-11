@@ -38,6 +38,7 @@ export interface Finding {
     version?: string;
     advisoryId?: string;
     advisoryModifiedAt?: string;
+    context?: "test_or_fixture";
   };
 }
 

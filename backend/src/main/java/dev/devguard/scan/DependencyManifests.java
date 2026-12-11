@@ -11,8 +11,11 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import javax.xml.XMLConstants;
@@ -29,6 +32,7 @@ final class DependencyManifests {
                     + "(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?");
     private static final Pattern MAVEN_NAME = Pattern.compile("[a-zA-Z0-9_][a-zA-Z0-9_.-]*");
     private static final Pattern MAVEN_VERSION = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.+-]*");
+    private static final Pattern MAVEN_PROPERTY = Pattern.compile("\\$\\{([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})}");
     private static final ObjectReader NPM_JSON = new ObjectMapper(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(32).maxStringLength(8192).build())
@@ -153,29 +157,92 @@ final class DependencyManifests {
         if (project.getElementsByTagNameNS("http://www.w3.org/2001/XInclude", "*").getLength() > 0) {
             reasons.add("UNRESOLVED_MAVEN_MODEL");
         }
-        for (String source : List.of("parent", "dependencyManagement", "profiles")) {
-            if (!children(project, source).isEmpty()) {
-                reasons.add("UNRESOLVED_MAVEN_MODEL");
-            }
+        if (!children(project, "parent").isEmpty() || !children(project, "profiles").isEmpty()) {
+            reasons.add("UNRESOLVED_MAVEN_MODEL");
         }
+        var properties = localProperties(project);
+        var managedVersions = localManagedVersions(project, properties, reasons);
         for (Element container : children(project, "dependencies")) {
             for (Element dependency : children(container, "dependency")) {
-                String group = literal(dependency, "groupId");
-                String artifact = literal(dependency, "artifactId");
-                String version = literal(dependency, "version");
-                // Managed/BOM imports do not describe an installed project dependency.
-                if (!safe(group, MAVEN_NAME, 128) || !safe(artifact, MAVEN_NAME, 128)
-                        || !safe(version, MAVEN_VERSION, 128)
-                        || version.toLowerCase(java.util.Locale.ROOT).endsWith("-snapshot")
-                        || Set.of("LATEST", "RELEASE", "SNAPSHOT").contains(version.toUpperCase(java.util.Locale.ROOT))
-                        || "import".equals(literal(dependency, "scope"))) {
+                String name = mavenName(dependency);
+                String scope = literal(dependency, "scope");
+                String version = children(dependency, "version").isEmpty() && defaultJar(dependency) && name != null
+                        ? managedVersions.getOrDefault(name, "") : exactMavenVersion(literal(dependency, "version"), properties);
+                if (name == null || version.isEmpty() || "import".equals(scope) || "system".equals(scope)
+                        || !children(dependency, "systemPath").isEmpty()) {
                     reasons.add("UNRESOLVED_MAVEN_DEPENDENCY");
                 } else {
-                    coordinates.add(new Coordinate("Maven", group + ":" + artifact, version));
+                    coordinates.add(new Coordinate("Maven", name, version));
                 }
             }
         }
         return new Parsed(coordinates, reasons);
+    }
+
+    private static Map<String, String> localProperties(Element project) {
+        var properties = new LinkedHashMap<String, String>();
+        for (Element container : children(project, "properties")) {
+            for (var child = container.getFirstChild(); child != null; child = child.getNextSibling()) {
+                if (child instanceof Element element
+                        && java.util.Objects.equals(container.getNamespaceURI(), element.getNamespaceURI())) {
+                    String value = element.getElementsByTagName("*").getLength() == 0
+                            ? element.getTextContent().strip() : "";
+                    properties.merge(element.getLocalName(), value, (first, duplicate) -> "");
+                }
+            }
+        }
+        return properties;
+    }
+
+    private static Map<String, String> localManagedVersions(Element project, Map<String, String> properties,
+                                                            Set<String> reasons) {
+        var versions = new LinkedHashMap<String, String>();
+        for (Element management : children(project, "dependencyManagement")) {
+            for (Element container : children(management, "dependencies")) {
+                for (Element entry : children(container, "dependency")) {
+                    String scope = literal(entry, "scope");
+                    if ("import".equals(scope) || scope.contains("${")) {
+                        reasons.add("UNRESOLVED_MAVEN_MODEL");
+                    }
+                    String name = mavenName(entry);
+                    if (name != null && defaultJar(entry)) {
+                        String version = "import".equals(scope) || "system".equals(scope) || scope.contains("${")
+                                || !children(entry, "systemPath").isEmpty() ? ""
+                                : exactMavenVersion(literal(entry, "version"), properties);
+                        versions.merge(name, version, (first, duplicate) -> "");
+                    }
+                }
+            }
+        }
+        return versions;
+    }
+
+    private static String mavenName(Element dependency) {
+        String group = literal(dependency, "groupId");
+        String artifact = literal(dependency, "artifactId");
+        return safe(group, MAVEN_NAME, 128) && safe(artifact, MAVEN_NAME, 128) ? group + ":" + artifact : null;
+    }
+
+    private static boolean defaultJar(Element dependency) {
+        return (children(dependency, "type").isEmpty() || "jar".equals(literal(dependency, "type")))
+                && children(dependency, "classifier").isEmpty();
+    }
+
+    private static String exactMavenVersion(String version, Map<String, String> properties) {
+        if (version.length() > 131) {
+            return "";
+        }
+        var reference = MAVEN_PROPERTY.matcher(version);
+        if (reference.matches()) {
+            String key = reference.group(1);
+            if (key.startsWith("env.") || key.startsWith("project.") || key.startsWith("pom.") || key.startsWith("settings.")) {
+                return "";
+            }
+            version = properties.getOrDefault(key, "");
+        }
+        String normalized = version.toUpperCase(Locale.ROOT);
+        return safe(version, MAVEN_VERSION, 128) && !normalized.endsWith("-SNAPSHOT")
+                && !Set.of("LATEST", "RELEASE", "SNAPSHOT").contains(normalized) ? version : "";
     }
 
     private static List<Element> children(Element parent, String name) {

@@ -104,7 +104,7 @@ Next.js writes the static export to `frontend/out/`. The [Playwright instruction
 
 The scanner verifies public visibility before ingestion, reads a bounded set of pinned files as data, and never runs repository code, workflows, builds, or tests. Credential findings report a rule and, where safe, a location. The contents of matched credentials are excluded from reports. The scan budget includes a 60-second deadline, up to 5,000 tree entries, 50 blob attempts, 256 KiB per file and 2 MiB of file content.
 
-The scanner looks for known signatures in eligible text. Dependency matching supports npm package-lock v2/v3 and exact direct Maven versions. Unsupported formats, truncated inventories and provider failures can leave gaps. Test-file presence says nothing about execution or coverage. A score summarizes completed checks within the reported scope.
+The scanner looks for known signatures in eligible text. Dependency matching supports npm package-lock v2/v3 and exact direct Maven versions, including supported properties and management entries declared in the same POM. Unsupported formats, truncated inventories and provider failures can leave gaps. Test-file presence says nothing about execution or coverage. A score summarizes completed checks within the reported scope.
 
 ## Screenshots and release status
 

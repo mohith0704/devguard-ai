@@ -22,18 +22,24 @@ record ScanResults(int schemaVersion, ScanStatus scan, String rulesetVersion, St
                     @JsonInclude(JsonInclude.Include.NON_NULL) String packageName,
                     @JsonInclude(JsonInclude.Include.NON_NULL) String version,
                     @JsonInclude(JsonInclude.Include.NON_NULL) String advisoryId,
-                    @JsonInclude(JsonInclude.Include.NON_NULL) Instant advisoryModifiedAt) {
+                    @JsonInclude(JsonInclude.Include.NON_NULL) Instant advisoryModifiedAt,
+                    @JsonInclude(JsonInclude.Include.NON_NULL) String context) {
         Evidence(String path, Integer line, Integer occurrence) {
-            this(path, line, occurrence, null, null, null, null, null, null);
+            this(path, line, occurrence, null, null, null, null, null, null, null);
         }
 
         static Evidence location(String path, Integer line, Integer occurrence, int ordinal) {
-            return new Evidence(path, line, occurrence, ordinal, null, null, null, null, null);
+            return new Evidence(path, line, occurrence, ordinal, null, null, null, null, null, null);
+        }
+
+        static Evidence secret(String path, int line, int ordinal, boolean testOrFixture) {
+            return new Evidence(path, line, null, ordinal, null, null, null, null, null,
+                    testOrFixture ? "test_or_fixture" : null);
         }
 
         static Evidence advisory(String path, DependencyManifests.Coordinate coordinate, OsvClient.Advisory advisory) {
             return new Evidence(path, null, null, null, coordinate.ecosystem(), coordinate.name(),
-                    coordinate.version(), advisory.id(), advisory.modified());
+                    coordinate.version(), advisory.id(), advisory.modified(), null);
         }
     }
 

@@ -149,10 +149,10 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .commit { @apply flex items-start gap-2; margin-top: 9px; color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
 .commit svg { flex-shrink: 0; color: var(--accent); }
 .report-time { margin-top: 6px; color: var(--faint); font-size: .76rem; }
-.report-score { @apply flex items-center gap-2.5; white-space: nowrap; font-size: .82rem; }
+.report-score { @apply flex items-center gap-2.5; font-size: .82rem; }
 .report-score p { color: var(--muted); font-size: .74rem; }
 .report-score p.caution { color: var(--warning); }
-.score-ring { @apply grid place-items-center rounded-full; width: 64px; height: 64px;
+.score-ring { @apply grid place-items-center rounded-full; width: 64px; height: 64px; flex-shrink: 0;
   background: conic-gradient(var(--accent) var(--score), var(--line) 0); padding: 4px; }
 .score-ring div { @apply grid place-content-center text-center rounded-full; width: 100%; height: 100%; background: var(--surface); line-height: 1; }
 .score-ring strong { font: 700 1.65rem/.98 var(--font-display); }

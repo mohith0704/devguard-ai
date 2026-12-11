@@ -92,8 +92,8 @@ class RepositoryIngestionTest {
                 entry("vendor", "160000", "commit")));
         var result = checks.inspect(REPO, pin, budget);
 
-        assertThat(requests).containsExactly(TREE_REQUEST, blobUrl(workflow), blobUrl(readme), blobUrl(credentials),
-                blobUrl(test));
+        assertThat(requests).containsExactly(TREE_REQUEST, blobUrl(workflow), blobUrl(test), blobUrl(readme),
+                blobUrl(credentials));
         assertThat(result.scope().treeComplete()).isTrue();
         assertThat(result.state()).isEqualTo(ScanStatus.State.COMPLETED);
         assertThat(result.findings()).extracting(ScanResults.Finding::ruleId)
@@ -197,6 +197,62 @@ class RepositoryIngestionTest {
         assertThat(check(result, "workflow-pinning").reasonCodes()).containsExactly("INVALID_WORKFLOW");
         assertThat(result.findings()).extracting(ScanResults.Finding::ruleId)
                 .containsExactly("README_ABSENT", "TEST_FILES_ABSENT");
+    }
+
+    @Test
+    void prioritizesSourcesAndConfigurationWhileReportingUninspectedFiles() throws Exception {
+        String marker = "-----BEGIN PRIVATE KEY-----";
+        var test = file("src/test/java/RepositoryIngestionTest.java", "// synthetic fixture\n" + marker);
+        var key = file("config/deploy.key", marker);
+        var docs = new ArrayList<Map<String, Object>>();
+        for (int index = 0; index < ScanBudget.MAX_BLOBS; index++) {
+            docs.add(file("aaa-docs/page" + index + ".md", "Example " + index));
+        }
+        docs.add(file("assets/icon.png", "\0"));
+        docs.add(test);
+        docs.add(key);
+        tree(false, docs);
+        var report = checks.inspect(REPO, pin, budget);
+
+        assertThat(requests.subList(0, 3)).containsExactly(TREE_REQUEST, blobUrl(key), blobUrl(test));
+        assertThat(report.state()).isEqualTo(ScanStatus.State.PARTIAL);
+        assertThat(report.scope().treeComplete()).isTrue();
+        assertThat(report.scope().blobAttempts()).isEqualTo(ScanBudget.MAX_BLOBS);
+        assertThat(report.scope().omissions()).containsEntry("BLOB_ATTEMPT_LIMIT", 3);
+        assertThat(check(report, "secrets").outcome()).isEqualTo("partial");
+        var matches = report.findings().stream().filter(finding -> finding.ruleId().equals("PRIVATE_KEY_MARKER")).toList();
+        assertThat(matches).hasSize(2).allSatisfy(match -> assertThat(match.severity()).isEqualTo("high"));
+        assertThat(matches).anySatisfy(match -> {
+            assertThat(match.evidence().context()).isEqualTo("test_or_fixture");
+            assertThat(match.evidence().line()).isEqualTo(2);
+        }).anySatisfy(match -> {
+            assertThat(match.evidence().context()).isNull();
+            assertThat(match.evidence().path()).isEqualTo("config/deploy.key");
+        });
+        assertThat(json.writeValueAsString(report)).doesNotContain(marker, "synthetic fixture");
+    }
+
+    @Test
+    void queriesResolvedLocalMavenVersionsDespiteExternalModelGaps() throws Exception {
+        generateOsvResponses = true;
+        tree(false, List.of(file("pom.xml", """
+                <project><parent><groupId>example.parent</groupId></parent>
+                  <properties><library.version>1.2.3</library.version></properties>
+                  <dependencies>
+                    <dependency><groupId>example</groupId><artifactId>local</artifactId><version>${library.version}</version></dependency>
+                    <dependency><groupId>example</groupId><artifactId>inherited</artifactId></dependency>
+                  </dependencies>
+                </project>
+                """)));
+        var report = checks.inspect(REPO, pin, budget);
+
+        assertThat(check(report, "dependency-osv").outcome()).isEqualTo("partial");
+        assertThat(check(report, "dependency-osv").reasonCodes())
+                .contains("UNRESOLVED_MAVEN_MODEL", "UNRESOLVED_MAVEN_DEPENDENCY");
+        assertThat(osvQueries).hasSize(1);
+        assertThat(osvQueries.get(0).path("queries")).hasSize(1);
+        assertThat(osvQueries.get(0).at("/queries/0/package/name").asText()).isEqualTo("example:local");
+        assertThat(osvQueries.get(0).at("/queries/0/version").asText()).isEqualTo("1.2.3");
     }
 
     @Test
